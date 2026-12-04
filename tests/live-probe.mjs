@@ -108,6 +108,8 @@ try {
   check('desktop sticky preview live (step 2, real scroll)', Math.abs(stickLive - 76) < 30, 'top=' + stickLive);
   await desk.click('.step-dot[data-step="1"]');
   await desk.click('[data-format="video-15"]');
+  await desk.click('[data-goto="2"]');
+  await desk.waitForTimeout(400);
   await desk.click('[data-goto="3"]');
   await desk.waitForTimeout(400);
   await desk.evaluate(() => window.scrollTo(0, 0));
