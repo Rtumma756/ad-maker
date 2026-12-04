@@ -89,6 +89,49 @@ check('truncateToWords cuts at word boundary', AdLib.truncateToWords('one two th
 const script = AdLib.buildVoiceScript({ headline: 'BIG SALE', sub: 'Up to 50% off everything this weekend only.' });
 check('voice script joins headline + sub', script.startsWith('BIG SALE. Up to 50%'));
 check('voice script capped at 200', AdLib.buildVoiceScript({ headline: 'x'.repeat(100), sub: 'y'.repeat(150) }).length <= 200);
+const launchScript = AdLib.buildVoiceScript(AdLib.applyTemplate(AdLib.blankDesign(), 'launch'));
+check('voice script derives from launch template, not sale',
+  launchScript.includes('Something new is here') && !launchScript.includes('BIG SALE') && !launchScript.includes('50% off'));
+// The voiceover box must re-derive when the ad/format/template changes.
+const saleDesign = AdLib.applyTemplate(AdLib.blankDesign(), 'sale');
+const launchDesign = AdLib.applyTemplate(AdLib.blankDesign(), 'launch');
+const keyA = AdLib.voiceScriptKey(null, saleDesign);
+check('voice script key stable when nothing changes', AdLib.voiceScriptKey(null, saleDesign) === keyA);
+check('voice script key changes on template change', AdLib.voiceScriptKey(null, launchDesign) !== keyA);
+check('voice script key changes on format change',
+  AdLib.voiceScriptKey(null, { ...saleDesign, format: 'video-15' }) !== keyA);
+check('voice script key changes on headline change',
+  AdLib.voiceScriptKey(null, { ...saleDesign, headline: 'MEGA SALE' }) !== keyA);
+check('voice script key changes on sub change',
+  AdLib.voiceScriptKey(null, { ...saleDesign, sub: 'New words here.' }) !== keyA);
+check('voice script key changes when editing a different ad',
+  AdLib.voiceScriptKey('seed-1', saleDesign) !== keyA);
+
+// ---- canvas text fitting (bug 1: subtext vanished from previews) ----
+// Fake 2d context: width scales with character count only.
+function fakeCtx() {
+  return { font: '', measureText(t) { return { width: t.length * 6 }; } };
+}
+check('wrapLines splits on width', AdLib.wrapLines(fakeCtx(), 'one two three four', 30).join('|') === 'one|two|three|four');
+check('wrapLines keeps a single long word', AdLib.wrapLines(fakeCtx(), 'supercalifragilistic', 10).length === 1);
+const sub17 = AdLib.fitLines(fakeCtx(), 'Up to 50% off everything. This weekend only.', 372, 3, 17, { family: 'Arial' });
+check('fitLines renders subtext at 17px start size (poster preview)', sub17.lines.length > 0 && sub17.lines.join(' ').includes('Up to 50%'), JSON.stringify(sub17));
+const sub10 = AdLib.fitLines(fakeCtx(), 'Up to 50% off everything. This weekend only.', 475, 3, 10, { family: 'Arial' });
+check('fitLines renders subtext at 10px start size (landscape preview)', sub10.lines.length > 0 && sub10.size >= 10);
+const longFit = AdLib.fitLines(fakeCtx(), 'word '.repeat(60).trim(), 60, 3, 40, { family: 'Arial' });
+check('fitLines shrinks long text to max 3 lines, never below 10px',
+  longFit.lines.length === 3 && longFit.size >= 10 && longFit.size < 40, JSON.stringify(longFit));
+check('fitLines empty text gives no lines', AdLib.fitLines(fakeCtx(), '', 300, 3, 20, { family: 'Arial' }).lines.length === 0);
+
+// ---- swipe helpers (bug 3) ----
+check('swipeDirection left', AdLib.swipeDirection(-120, 0) === -1);
+check('swipeDirection right', AdLib.swipeDirection(120, 5) === 1);
+check('swipeDirection ignores short drags', AdLib.swipeDirection(40, 0) === 0);
+check('swipeDirection ignores mostly-vertical drags', AdLib.swipeDirection(100, 90) === 0 && AdLib.swipeDirection(0, -100) === 0);
+check('swipeDirection needs a clear horizontal majority', AdLib.swipeDirection(60, 45) === 0);
+check('drag-end click far from start is a drag click', AdLib.isDragEndClick(100, 200, 300, 200) === true);
+check('tap click near its start is not a drag click', AdLib.isDragEndClick(100, 200, 103, 202) === false);
+check('drag-end click threshold is 30px', AdLib.isDragEndClick(0, 0, 30, 0) === false && AdLib.isDragEndClick(0, 0, 31, 0) === true);
 
 console.log(`\n${count - failures}/${count} passed`);
 process.exit(failures ? 1 : 0);

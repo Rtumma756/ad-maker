@@ -57,6 +57,65 @@ async function canvasNonBlank(pg, sel) {
     return seen.size > 4;
   }, sel);
 }
+// Near-white pixel count over a whole canvas (text is white on coloured
+// gradients, so clearing the subtext drops this count by its pixels).
+async function canvasWhiteTotal(pg, sel) {
+  return pg.evaluate((s) => {
+    const c = document.querySelector(s);
+    const ctx = c.getContext('2d');
+    const d = ctx.getImageData(0, 0, c.width, c.height).data;
+    let n = 0;
+    for (let i = 0; i < d.length; i += 4) if (d[i] > 235 && d[i + 1] > 235 && d[i + 2] > 235) n++;
+    return n;
+  }, sel);
+}
+// Near-white pixels in a vertical band of a downloaded PNG, decoded in-page.
+async function pngWhiteInBand(pg, b64, y0f, y1f) {
+  return pg.evaluate(async ({ b64, y0f, y1f }) => {
+    const img = new Image();
+    await new Promise((res, rej) => { img.onload = res; img.onerror = rej; img.src = 'data:image/png;base64,' + b64; });
+    const c = document.createElement('canvas');
+    c.width = img.naturalWidth; c.height = img.naturalHeight;
+    const ctx = c.getContext('2d');
+    ctx.drawImage(img, 0, 0);
+    const y0 = Math.floor(c.height * y0f), y1 = Math.floor(c.height * y1f);
+    const d = ctx.getImageData(0, y0, c.width, y1 - y0).data;
+    let n = 0;
+    for (let i = 0; i < d.length; i += 4) if (d[i] > 235 && d[i + 1] > 235 && d[i + 2] > 235) n++;
+    return { png: c.width + 'x' + c.height, white: n };
+  }, { b64, y0f, y1f });
+}
+// Near-white pixels in a vertical band of one frame of a downloaded webm,
+// played through in-page to the given second (no seeking — MediaRecorder
+// webm has no cue index, so playback is the reliable path).
+async function webmFrameWhite(pg, b64, atSec, y0f, y1f) {
+  return pg.evaluate(async ({ b64, atSec, y0f, y1f }) => {
+    const blob = await (await fetch('data:video/webm;base64,' + b64)).blob();
+    const url = URL.createObjectURL(blob);
+    const v = document.createElement('video');
+    v.muted = true; v.playsInline = true; v.src = url;
+    await new Promise((res, rej) => { v.onloadedmetadata = res; v.onerror = () => rej(new Error('video load error')); });
+    await v.play();
+    await new Promise((res) => {
+      const iv = setInterval(() => { if (v.currentTime >= atSec) { clearInterval(iv); res(); } }, 100);
+      setTimeout(() => { clearInterval(iv); res(); }, 20000);
+    });
+    v.pause();
+    const c = document.createElement('canvas');
+    c.width = v.videoWidth; c.height = v.videoHeight;
+    const ctx = c.getContext('2d');
+    ctx.drawImage(v, 0, 0);
+    const y0 = Math.floor(c.height * y0f), y1 = Math.floor(c.height * y1f);
+    const d = ctx.getImageData(0, y0, c.width, y1 - y0).data;
+    let n = 0;
+    for (let i = 0; i < d.length; i += 4) if (d[i] > 235 && d[i + 1] > 235 && d[i + 2] > 235) n++;
+    URL.revokeObjectURL(url);
+    return { video: c.width + 'x' + c.height, at: v.currentTime.toFixed(1), white: n };
+  }, { b64, atSec, y0f, y1f });
+}
+async function voiceScriptValue(pg) {
+  return pg.evaluate(() => document.querySelector('#f-voice-script').value);
+}
 
 await new Promise((r) => server.listen(PORT, '127.0.0.1', r));
 const browser = await chromium.launch({
@@ -92,6 +151,35 @@ try {
   await touchSwipe(page, 300, 400, 420, 400);
   check('touch swipe step 2 -> 1', await page.locator('#step-1.active').isVisible());
 
+  // 3b. Swipe on the preview canvas (bug 3): mouse + touch, both ways.
+  await page.click('[data-goto="2"]');
+  let box = await page.locator('#preview-canvas').boundingBox();
+  let cx = box.x + box.width / 2, cy = box.y + box.height / 2;
+  await mouseSwipe(page, cx + 80, cy, cx - 80, cy);
+  check('mouse drag left on preview canvas step 2 -> 3', await page.locator('#step-3.active').isVisible());
+  box = await page.locator('#final-canvas').boundingBox();
+  cx = box.x + box.width / 2; cy = box.y + box.height / 2;
+  await touchSwipe(page, cx - 80, cy, cx + 80, cy);
+  check('touch drag right on final canvas step 3 -> 2', await page.locator('#step-2.active').isVisible());
+  box = await page.locator('#preview-canvas').boundingBox();
+  cx = box.x + box.width / 2; cy = box.y + box.height / 2;
+  await mouseSwipe(page, cx + 80, cy, cx - 80, cy);
+  check('mouse drag left on preview canvas step 2 -> 3 (again)', await page.locator('#step-3.active').isVisible());
+  await page.click('.step-dot[data-step="2"]');
+  // A drag starting inside a text field must NOT navigate (typing is safe).
+  await page.click('#f-headline');
+  box = await page.locator('#f-headline').boundingBox();
+  cx = box.x + box.width / 2; cy = box.y + box.height / 2;
+  await mouseSwipe(page, cx, cy, cx - 120, cy);
+  check('drag from inside a text field does not navigate', await page.locator('#step-2.active').isVisible());
+  // A tap right after a swipe must not be eaten by the drag-end click filter.
+  box = await page.locator('#preview-canvas').boundingBox();
+  cx = box.x + box.width / 2; cy = box.y + box.height / 2;
+  await mouseSwipe(page, cx + 80, cy, cx - 80, cy);
+  check('swipe to step 3 before tap check', await page.locator('#step-3.active').isVisible());
+  await page.click('.step-dot[data-step="1"]');
+  check('tap on a step dot right after a swipe still works', await page.locator('#step-1.active').isVisible());
+
   // 4. Pick video 15s + launch template, design it
   await page.click('[data-format="video-15"]');
   await page.click('[data-template="launch"]');
@@ -106,6 +194,19 @@ try {
   await page.waitForTimeout(400);
   check('preview canvas non-blank after design', await canvasNonBlank(page, '#preview-canvas'));
   check('no design problems', (await page.locator('#design-problems').textContent()) === '');
+
+  // 4c. Subtext renders in the preview (bug 1): clearing it must drop the
+  // white-pixel count by its pixels, then refilling restores it.
+  const previewWhiteWithSub = await canvasWhiteTotal(page, '#preview-canvas');
+  await page.fill('#f-sub', '');
+  await page.waitForTimeout(400);
+  const previewWhiteNoSub = await canvasWhiteTotal(page, '#preview-canvas');
+  check('preview canvas subtext visible (white pixels drop when cleared)',
+    previewWhiteWithSub - previewWhiteNoSub > 100, `${previewWhiteWithSub} -> ${previewWhiteNoSub}`);
+  await page.fill('#f-sub', 'Fresh drop, today only.');
+  await page.waitForTimeout(400);
+  check('preview canvas subtext restored after refill',
+    (await canvasWhiteTotal(page, '#preview-canvas')) - previewWhiteNoSub > 100);
 
   // 4b. AI graceful fallback (no /api backend on the local server):
   // empty prompt asks for words; a real prompt fails cleanly and the editor keeps working.
@@ -131,6 +232,66 @@ try {
   await page.click('#btn-gen-voice');
   await page.waitForTimeout(1500);
   check('AI voice fallback message (no backend)', (await page.locator('#ai-voice-status').textContent()).includes('Couldn’t make that voice'));
+
+  // 5b. Subtext renders in the final canvas (bug 1): same differential,
+  // via the editor (the sub field lives on step 2).
+  const finalWhiteWithSub = await canvasWhiteTotal(page, '#final-canvas');
+  await page.click('.step-dot[data-step="2"]');
+  await page.fill('#f-sub', '');
+  await page.click('.step-dot[data-step="3"]');
+  await page.waitForTimeout(400);
+  const finalWhiteNoSub = await canvasWhiteTotal(page, '#final-canvas');
+  check('final canvas subtext visible (white pixels drop when cleared)',
+    finalWhiteWithSub - finalWhiteNoSub > 100, `${finalWhiteWithSub} -> ${finalWhiteNoSub}`);
+  await page.click('.step-dot[data-step="2"]');
+  await page.fill('#f-sub', 'Fresh drop, today only.');
+  await page.click('.step-dot[data-step="3"]');
+  await page.waitForTimeout(400);
+
+  // 5c. Voiceover script always follows the CURRENT ad (bug 2).
+  check('voice script follows current video ad', (await voiceScriptValue(page)).includes('Test Launch'));
+  await page.click('.step-dot[data-step="1"]');
+  await page.click('[data-format="poster"]');
+  await page.click('[data-template="sale"]');
+  await page.click('.step-dot[data-step="3"]');
+  await page.waitForTimeout(300);
+  let script = await voiceScriptValue(page);
+  check('voice script re-derives after switching to poster + sale',
+    script.includes('BIG SALE') && !script.includes('Test Launch'), script);
+  // A manual edit survives until the ad itself changes.
+  await page.evaluate(() => {
+    const el = document.querySelector('#f-voice-script');
+    el.value = 'My custom words here';
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await page.click('.step-dot[data-step="2"]');
+  await page.click('.step-dot[data-step="3"]');
+  await page.waitForTimeout(300);
+  check('manual voice script edit kept when the ad is unchanged',
+    (await voiceScriptValue(page)) === 'My custom words here');
+  // Changing the template re-derives from the new ad.
+  await page.click('.step-dot[data-step="1"]');
+  await page.click('[data-template="event"]');
+  await page.click('.step-dot[data-step="3"]');
+  await page.waitForTimeout(300);
+  script = await voiceScriptValue(page);
+  check('voice script re-derives after template change',
+    script.includes("You're invited") && !script.includes('My custom words here'), script);
+  // Restore the video design for the sections below.
+  await page.click('.step-dot[data-step="1"]');
+  await page.click('[data-format="video-15"]');
+  await page.click('[data-template="launch"]');
+  await page.click('[data-goto="2"]');
+  await page.fill('#f-headline', 'Test Launch');
+  await page.fill('#f-sub', 'Fresh drop, today only.');
+  await page.fill('#f-cta', 'Get it now');
+  await page.fill('#f-brand', 'Test Co');
+  await page.click('[data-gradient="violet"]');
+  await page.click('[data-font="serif"]');
+  await page.click('[data-layout="bottom"]');
+  await page.click('[data-goto="3"]');
+  await page.waitForTimeout(400);
+  check('voice script restored with the video ad', (await voiceScriptValue(page)).includes('Test Launch'));
 
   // 6. Play preview: progress advances
   await page.click('#btn-play');
@@ -163,6 +324,10 @@ try {
   const vhead = fs.readFileSync(vpath).subarray(0, 4).toString('hex');
   check('video file is webm (EBML)', vhead === '1a45dfa3', vhead);
   check('export status reports saved', (await page.locator('#export-status').textContent()).includes('Saved video'));
+  // 8b. Subtext is in the exported video, not just the preview (bug 1):
+  // frame at 8s of 15s (sub fully faded in), sub band 0.74–0.85.
+  const vframe = await webmFrameWhite(page, fs.readFileSync(vpath).toString('base64'), 8, 0.74, 0.85);
+  check('exported video frame at 8s shows subtext', vframe.white > 200, JSON.stringify(vframe));
 
   // 9. Save video ad to My ads
   await page.click('#btn-save-ad');
@@ -199,6 +364,9 @@ try {
   await d3.saveAs(ppath3);
   const psz3 = pngSize(fs.readFileSync(ppath3));
   check('poster PNG is 1080x1350', psz3 && psz3.w === 1080 && psz3.h === 1350, JSON.stringify(psz3));
+  // 11b. Subtext is in the exported poster PNG (bug 1): sub band 0.58–0.80.
+  const pngSub = await pngWhiteInBand(page, fs.readFileSync(ppath3).toString('base64'), 0.58, 0.80);
+  check('exported poster PNG shows subtext', pngSub.white > 1000, JSON.stringify(pngSub));
 
   // 12. Save poster, then duplicate + delete in My ads
   await page.click('#btn-save-ad');
@@ -224,6 +392,22 @@ try {
   await page.locator('#ads-list .ad-card').first().locator('[data-edit]').click();
   check('edit opens step 2', await page.locator('#step-2.active').isVisible());
   check('edit loads the seed headline', (await page.locator('#f-headline').inputValue()).length > 0);
+
+  // 15. Wide-viewport drags (bug 3): the app is a centred 480px column, so
+  // a drag that starts outside it (on the page background) must still swipe
+  // when it crosses the column — the old #view-builder listener never saw it.
+  const wide = await browser.newPage({ viewport: { width: 1280, height: 844 } });
+  await wide.goto(`http://127.0.0.1:${PORT}/`, { waitUntil: 'networkidle' });
+  await wide.click('#btn-start');
+  await wide.click('[data-goto="2"]');
+  check('wide page on step 2', await wide.locator('#step-2.active').isVisible());
+  await mouseSwipe(wide, 100, 400, 700, 400);
+  check('wide drag starting outside the column (right) step 2 -> 1', await wide.locator('#step-1.active').isVisible());
+  await mouseSwipe(wide, 1150, 400, 550, 400);
+  check('wide drag starting outside the column (left) step 1 -> 2', await wide.locator('#step-2.active').isVisible());
+  await wide.click('.step-dot[data-step="3"]');
+  check('wide tap on a step dot still works', await wide.locator('#step-3.active').isVisible());
+  await wide.close();
 } catch (e) {
   console.log('  FAIL e2e threw: ' + (e && e.message));
   failures++;

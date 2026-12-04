@@ -173,6 +173,56 @@ const AdLib = (() => {
     const raw = [design.headline, design.sub].filter(Boolean).join('. ');
     return truncateToWords(raw, 200);
   }
+  // Derivation key for the voiceover script: the script is (re)derived from
+  // the current ad whenever any of these change — never another ad's text.
+  function voiceScriptKey(editingId, design) {
+    return [editingId || '', design.format, design.template, design.headline, design.sub].join('');
+  }
+
+  /* ---------------- canvas text fitting (pure, ctx-injected) ---------------- */
+  // Split text into lines that fit maxWidth (ctx needs measureText only).
+  function wrapLines(ctx, text, maxWidth) {
+    const words = String(text || '').split(/\s+/).filter(Boolean);
+    const lines = [];
+    let line = '';
+    for (const w of words) {
+      const test = line ? line + ' ' + w : w;
+      if (ctx.measureText(test).width <= maxWidth || !line) line = test;
+      else { lines.push(line); line = w; }
+    }
+    if (line) lines.push(line);
+    return lines;
+  }
+  // Fit text to at most maxLines, shrinking from startSize (min 10px).
+  // Always measures at least once, even when startSize is small — a preview
+  // canvas is short (e.g. 540px tall), so a 17px subtext start size must
+  // still produce lines (a `while (size >= 18)` loop never ran at 17px and
+  // the subtext silently vanished from every preview).
+  function fitLines(ctx, text, maxWidth, maxLines, startSize, font) {
+    let size = Math.max(startSize, 10);
+    let lines = [];
+    for (;;) {
+      ctx.font = `900 ${size}px ${font.family}`;
+      lines = wrapLines(ctx, text, maxWidth);
+      if (lines.length <= maxLines || size <= 10) break;
+      size = Math.max(10, size - 4);
+    }
+    return { lines: lines.slice(0, maxLines), size };
+  }
+
+  /* ---------------- swipe helpers (pure) ---------------- */
+  // Horizontal swipe direction from a drag delta: -1 left, 1 right, 0 none.
+  // Needs a real drag: over 50px and clearly more horizontal than vertical.
+  function swipeDirection(dx, dy) {
+    if (Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 1.5) return dx < 0 ? -1 : 1;
+    return 0;
+  }
+  // A click right after a drag is the drag's own click, not a tap: suppress
+  // it only when the click lands far (>30px) from where the drag started.
+  // A real tap's click lands within a few px of its pointerdown, so it passes.
+  function isDragEndClick(downX, downY, clickX, clickY) {
+    return Math.hypot(clickX - downX, clickY - downY) > 30;
+  }
 
   function blankDesign() {
     return {
@@ -199,7 +249,8 @@ const AdLib = (() => {
     videoKeyframes, easeOutCubic, kenBurnsAt, layoutZones,
     validateDesign, VOICE_MAX_SECONDS, voiceOverLimit,
     IMAGE_STYLES, getImageStyle, aspectForFormat, buildImagePrompt,
-    truncateToWords, buildVoiceScript,
+    truncateToWords, buildVoiceScript, voiceScriptKey,
+    wrapLines, fitLines, swipeDirection, isDragEndClick,
     blankDesign, applyTemplate,
   };
 })();

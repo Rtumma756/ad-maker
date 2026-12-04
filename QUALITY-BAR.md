@@ -68,13 +68,30 @@ untested live flow is unfinished work.
 14. No console/page errors during the full flow.
 15. `[hidden]` elements stay hidden (class display rules must not beat it).
 16. No billing, no sign-in, no paywall anywhere.
+17. **Subtext renders everywhere (fix Dec 4):** subtext appears in the live
+    preview canvas, the final preview canvas, the exported PNG and the
+    exported video frame — verified by white-pixel differentials, not eyeball.
+    Root cause was `fitLines` never measuring when the start size was below
+    its 18px floor (preview canvases start at 17px/10px).
+18. **Voiceover script always follows the current ad (fix Dec 4):** the
+    script re-derives from the current headline + sub whenever the ad,
+    format, or template changes; a manual edit is kept until the ad changes.
+19. **Swipe works with mouse AND touch, at any width (fix Dec 4):** unified
+    document-level Pointer Events + `touch-action: pan-y`; drags starting
+    outside the centred column (desktop width) still swipe; drags starting
+    on inputs/text fields never navigate; a tap right after a swipe is never
+    eaten. Root cause was listeners scoped to `#view-builder` (dead outside
+    the column) plus a stale-timer bug that nulled a new swipe mid-drag.
 
 ## Regression gate
 
-- `node tests/regression.mjs` — 58 pure-logic checks (formats, templates,
-  prompt/aspect/voice-script helpers, validation, clock, keyframes).
-- `node tests/e2e.spec.mjs` — 49 headless-Chromium checks at 390px (full
-  user flows incl. video export with audio, PNG sizes, AI fallbacks, swipe).
+- `node tests/regression.mjs` — 79 pure-logic checks (formats, templates,
+  prompt/aspect/voice-script helpers, validation, clock, keyframes,
+  fitLines/wrapLines, voiceScriptKey, swipeDirection, isDragEndClick).
+- `node tests/e2e.spec.mjs` — 69 headless-Chromium checks at 390px (full
+  user flows incl. video export with audio, PNG sizes, AI fallbacks, swipe
+  mouse + touch, subtext differentials, voice-script carry-over, 1280px
+  outside-column drags).
 - `node tests/smoke-live.mjs` — live production checks (homepage + assets
   200, API routes answer 503 `not_configured` until keys are set).
 

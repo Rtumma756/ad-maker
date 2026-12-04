@@ -88,29 +88,10 @@
   }
 
   /* ---------------- canvas renderer ---------------- */
-  function wrapLines(ctx, text, maxWidth) {
-    const words = String(text || '').split(/\s+/).filter(Boolean);
-    const lines = [];
-    let line = '';
-    for (const w of words) {
-      const test = line ? line + ' ' + w : w;
-      if (ctx.measureText(test).width <= maxWidth || !line) line = test;
-      else { lines.push(line); line = w; }
-    }
-    if (line) lines.push(line);
-    return lines;
-  }
-  function fitLines(ctx, text, maxWidth, maxLines, startSize, font) {
-    let size = startSize;
-    let lines = [];
-    while (size >= 18) {
-      ctx.font = `900 ${size}px ${font.family}`;
-      lines = wrapLines(ctx, text, maxWidth);
-      if (lines.length <= maxLines) break;
-      size -= 4;
-    }
-    return { lines: lines.slice(0, maxLines), size };
-  }
+  // Text fitting lives in lib.js (L.fitLines / L.wrapLines) so the node
+  // regression suite can pin it — the old local copy had a
+  // `while (size >= 18)` loop that never ran for a 17px subtext start size,
+  // so subtext silently vanished from every preview canvas.
   function drawPattern(ctx, pattern, W, H) {
     if (pattern === 'none') return;
     ctx.save();
@@ -184,24 +165,35 @@
 
     // headline
     const hSize = Math.round(H * (f.h >= f.w ? 0.085 : 0.11));
-    const h = fitLines(ctx, design.headline, maxW, 3, hSize, font);
+    const h = L.fitLines(ctx, design.headline, maxW, 3, hSize, font);
     ctx.save();
     ctx.globalAlpha = a(kf ? kf.headlineIn : 0, kf ? kf.headlineDone : 1);
     ctx.fillStyle = design.textColor;
     ctx.font = `${font.weight} ${h.size}px ${font.family}`;
-    const hStartY = zones.headline.y * H + h.size + slide(kf ? kf.headlineIn : 0, kf ? kf.headlineDone : 1);
+    const hBaseY = zones.headline.y * H + h.size;
+    const hStartY = hBaseY + slide(kf ? kf.headlineIn : 0, kf ? kf.headlineDone : 1);
     h.lines.forEach((ln, i) => ctx.fillText(ln, zones.headline.x * W, hStartY + i * h.size * 1.12));
     ctx.restore();
+    // Bottom of the headline block (baseline of its last line + descender).
+    const hBottom = hBaseY + (h.lines.length - 1) * h.size * 1.12 + h.size * 0.35;
 
-    // subtext
-    const sSize = Math.round(H * 0.032);
-    const s = fitLines(ctx, design.sub, maxW, 3, sSize, { family: font.family });
+    // subtext — placed below the headline block, never overlapping it, and
+    // shrunk if needed so it stays above the CTA pill. (A long headline
+    // wraps to 3 lines and its last line used to sit on top of the subtext.)
+    const ctaTop = zones.cta.y * H;
+    let s = L.fitLines(ctx, design.sub, maxW, 3, Math.round(H * 0.032), { family: font.family });
+    const subBottom = (startY, fitted) => startY + (fitted.lines.length - 1) * fitted.size * 1.3 + fitted.size * 0.35;
+    let sStartY = Math.max(zones.sub.y * H + s.size, hBottom + H * 0.025);
+    while (s.lines.length && s.size > 10 && subBottom(sStartY, s) > ctaTop - H * 0.015) {
+      s = L.fitLines(ctx, design.sub, maxW, 3, s.size - 2, { family: font.family });
+      sStartY = Math.max(zones.sub.y * H + s.size, hBottom + H * 0.025);
+    }
     ctx.save();
     ctx.globalAlpha = a(kf ? kf.subIn : 0, kf ? kf.subDone : 1);
     ctx.fillStyle = design.textColor;
     ctx.font = `500 ${s.size}px ${font.family}`;
-    const sStartY = zones.sub.y * H + s.size + slide(kf ? kf.subIn : 0, kf ? kf.subDone : 1);
-    s.lines.forEach((ln, i) => ctx.fillText(ln, zones.sub.x * W, sStartY + i * s.size * 1.3));
+    const sDrawY = sStartY + slide(kf ? kf.subIn : 0, kf ? kf.subDone : 1);
+    s.lines.forEach((ln, i) => ctx.fillText(ln, zones.sub.x * W, sDrawY + i * s.size * 1.3));
     ctx.restore();
 
     // CTA pill
@@ -275,47 +267,74 @@
     if (n === 3) syncFinal();
     window.scrollTo(0, 0);
   }
-  // Unified pointer swipe on the builder stepper + panes (touch + mouse).
-  // No target filter on pointerdown: step 1 is almost entirely buttons, and
-  // a swipe starting on a card must still work. A drag-end click is
-  // suppressed by a flag set only on a real swipe; real taps always pass.
-  function addSwipe(el, onLeft, onRight) {
-    let x0 = null, y0 = null, moved = false, suppressClick = false, suppressTimer = null;
-    const clearSuppress = () => { suppressClick = false; if (suppressTimer) { clearTimeout(suppressTimer); suppressTimer = null; } };
-    el.addEventListener('pointerdown', (e) => {
-      clearSuppress();
-      moved = false;
-      x0 = e.clientX; y0 = e.clientY;
-    });
-    el.addEventListener('pointermove', (e) => {
-      if (x0 == null) return;
-      if (Math.abs(e.clientX - x0) > 12) moved = true;
-    });
-    el.addEventListener('pointerup', (e) => {
-      if (x0 == null) return;
-      const dx = e.clientX - x0, dy = e.clientY - y0;
-      x0 = y0 = null;
-      if (moved && Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 1.5) {
-        suppressClick = true;
-        suppressTimer = setTimeout(clearSuppress, 500);
-        if (dx < 0) onLeft(); else onRight();
-      }
-    });
-    el.addEventListener('pointercancel', () => { x0 = y0 = null; });
-    el.addEventListener('click', (e) => {
-      if (suppressClick) { e.preventDefault(); e.stopPropagation(); clearSuppress(); }
-    }, true);
+  // Unified pointer swipe between builder steps (touch + mouse).
+  // Listeners live on `document`, not on #view-builder: the app is a
+  // centred 480px column, and a drag that starts outside it (e.g. a
+  // full-window drag in a desktop browser) never reached the old container
+  // listener — headless repros on the canvas itself all passed, so the
+  // live-browser failure was the too-narrow target. Drags starting on a
+  // form control (input/textarea/select) never navigate, so typing and
+  // picking dates still work; a swipe starting on a card or button does.
+  // A drag-end click is suppressed by POSITION only: the click is ignored
+  // when it lands >30px from where the drag started (L.isDragEndClick).
+  // A real tap's click lands within a few px of its pointerdown, so taps
+  // — including the tap right after a swipe — always pass.
+  let swipe = null; // { x0, y0, pointerId, moved, endedAt }
+  function isFormControl(el) {
+    return !!el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable);
   }
+  document.addEventListener('pointerdown', (e) => {
+    if (e.button !== undefined && e.button !== 0) return; // primary button only
+    if (isFormControl(e.target)) { swipe = null; return; }
+    swipe = { x0: e.clientX, y0: e.clientY, pointerId: e.pointerId, moved: false, endedAt: 0 };
+  });
+  document.addEventListener('pointermove', (e) => {
+    if (!swipe || e.pointerId !== swipe.pointerId) return;
+    const dx = e.clientX - swipe.x0, dy = e.clientY - swipe.y0;
+    if (Math.abs(dx) > 12 && Math.abs(dx) > Math.abs(dy)) {
+      swipe.moved = true;
+      document.body.classList.add('swiping'); // no text selection mid-drag
+    }
+  });
+  function endSwipe(e, cancelled) {
+    if (!swipe || e.pointerId !== swipe.pointerId) return;
+    const dx = e.clientX - swipe.x0, dy = e.clientY - swipe.y0;
+    document.body.classList.remove('swiping');
+    if (!cancelled && swipe.moved) {
+      const dir = L.swipeDirection(dx, dy);
+      if (dir) {
+        swipe.endedAt = Date.now();
+        // A left drag advances to the next step, so the step delta is the
+        // opposite of the drag direction (-1 = left drag -> +1 step).
+        swipeSteps(-dir);
+        // Keep the record briefly so the drag-end click can be filtered,
+        // then drop it — a later tap must never be eaten by a stale swipe.
+        // Capture the record: an older timer must never null a NEW swipe
+        // that started while it was pending (that silently killed the drag
+        // after a touch swipe, when the next mouse drag was still running).
+        const rec = swipe;
+        setTimeout(() => { if (swipe === rec) swipe = null; }, 600);
+        return;
+      }
+    }
+    swipe = null;
+  }
+  document.addEventListener('pointerup', (e) => endSwipe(e, false));
+  document.addEventListener('pointercancel', (e) => endSwipe(e, true));
+  document.addEventListener('click', (e) => {
+    if (swipe && swipe.endedAt && L.isDragEndClick(swipe.x0, swipe.y0, e.clientX, e.clientY)) {
+      e.preventDefault(); e.stopPropagation(); swipe = null;
+    }
+  }, true);
   function swipeSteps(dir) {
     if (state.view !== 'builder') return;
     gotoStep(Math.min(3, Math.max(1, state.step + dir)));
   }
-  addSwipe($('#view-builder'), () => swipeSteps(1), () => swipeSteps(-1));
   $$('.step-dot').forEach((b) => b.addEventListener('click', () => gotoStep(+b.dataset.step)));
   $$('[data-goto]').forEach((b) => b.addEventListener('click', () => gotoStep(+b.dataset.goto)));
   $$('[data-nav="home"]').forEach((b) => b.addEventListener('click', () => showView('home')));
   $('#btn-my-ads').addEventListener('click', () => showView('home'));
-  $('#btn-start').addEventListener('click', () => { state.editingId = null; state.draft = L.blankDesign(); saveState(); showView('builder'); gotoStep(1); });
+  $('#btn-start').addEventListener('click', () => { state.editingId = null; state.draft = L.blankDesign(); voiceScriptKey = null; saveState(); showView('builder'); gotoStep(1); });
 
   /* ---------------- step 1: format + template ---------------- */
   function renderStep1() {
@@ -508,9 +527,18 @@
   }
   $('#btn-ai-copy').addEventListener('click', suggestCopy);
 
+  // The voiceover script is derived from the CURRENT ad's headline + sub.
+  // It re-derives whenever the ad, format or template changes (tracked by
+  // the derivation key) — never another ad's text. A manual edit to the
+  // script is kept until the ad itself changes again.
+  let voiceScriptKey = null;
   function syncVoiceScript() {
     const el = $('#f-voice-script');
-    if (!el.value) el.value = L.buildVoiceScript(state.draft);
+    const key = L.voiceScriptKey(state.editingId, state.draft);
+    if (key !== voiceScriptKey) {
+      el.value = L.buildVoiceScript(state.draft);
+      voiceScriptKey = key;
+    }
     $('#voice-count').textContent = `${el.value.length} / 200`;
   }
   $('#f-voice-script').addEventListener('input', () => {
@@ -913,6 +941,7 @@
     await idbClear('audio').catch(() => {});
     imageCache.clear(); audioCache.clear(); takes = [];
     state.ads = []; state.draft = L.blankDesign(); state.editingId = null;
+    voiceScriptKey = null;
     seedAds();
     renderStep1(); renderAdsList(); drawHowto();
   });
