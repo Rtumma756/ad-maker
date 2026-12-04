@@ -175,6 +175,14 @@ untested live flow is unfinished work.
 - `node tests/smoke-live.mjs` — live production checks (homepage + assets
   200, API routes answer 405 on GET and 400 validation errors on empty
   bodies — no real model calls burned).
+- `node tests/live-probe.mjs` — headless-Chromium UI probe against
+  production (needs `node tests/proxy-relay.mjs` running first for egress);
+  22 checks incl. desktop two-column layout at 1280px.
+- Deploy note: `scripts/deploy-vercel.mjs` uploads files over 32KB with
+  `upload_file` (by sha) instead of inlining them — the whole app is
+  ~134KB and a single inlined `--arguments-json` trips the 128KB argv
+  cap (`spawn E2BIG`, hit Dec 4). Files over 90KB are refused with a
+  plain error instead of silently failing.
 
 ## Phone-only items (never claimed verified)
 

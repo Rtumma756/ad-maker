@@ -1,9 +1,11 @@
 // Deploy Make my ad to Vercel via the connector CLI (project is NOT Git-linked).
-// Uploads text files inline, then creates a production deployment.
+// Uploads large files with upload_file, inlines small text files, then
+// creates a production deployment.
 // First run creates the project (projectSettings framework null); the
 // returned projectId is saved to scripts/.vercel-project.json for later runs.
 // Usage: node scripts/deploy-vercel.mjs
 import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -11,6 +13,16 @@ const ROOT = path.resolve(import.meta.dirname, "..");
 const TEAM_ID = "team_RioNrdga3Q1JDQxnbYBPW1HM";
 const VERCEL_CLI = "/opt/hatch/bin/vercel";
 const STATE_FILE = path.join(ROOT, "scripts", ".vercel-project.json");
+
+// Linux caps a single argv string at 128KB, and create_deployment inlines
+// every text file into one --arguments-json argument. Files over this
+// threshold are uploaded with upload_file first and referenced by sha
+// instead (app.js alone is ~68KB — inlining everything trips spawn E2BIG).
+// The upload itself is base64, so keep each upload under the same cap:
+// no single file in this repo is anywhere near 96KB (base64 of 96KB would
+// hit the cap), and the script refuses anything larger.
+const INLINE_LIMIT = 32 * 1024;
+const UPLOAD_LIMIT = 90 * 1024;
 
 const EXCLUDE_DIRS = new Set(["node_modules", ".git", "tests"]);
 const EXCLUDE_FILES = new Set(["scripts/deploy-vercel.mjs", "scripts/.vercel-project.json"]);
@@ -54,10 +66,24 @@ try { projectId = JSON.parse(fs.readFileSync(STATE_FILE, "utf-8")).projectId || 
 
 const files = listFiles(ROOT).sort();
 console.log(`Uploading ${files.length} files...`);
-const deploymentFiles = files.map((rel) => {
+const deploymentFiles = [];
+for (const rel of files) {
   const buf = fs.readFileSync(path.join(ROOT, rel));
-  return { file: rel, data: buf.toString("utf-8"), encoding: "utf-8" };
-});
+  if (buf.length > INLINE_LIMIT) {
+    if (buf.length > UPLOAD_LIMIT) throw new Error(`${rel} is ${buf.length} bytes — too large for a single upload_file call; split it first.`);
+    const sha = createHash("sha1").update(buf).digest("hex");
+    const res = await callTool("upload_file", {
+      teamId: TEAM_ID,
+      xVercelDigest: sha,
+      contentLength: buf.length,
+      requestBody: buf.toString("base64"),
+    });
+    console.log(`  uploaded ${rel} (${buf.length} bytes, sha ${sha.slice(0, 8)}) ->`, JSON.stringify(res).slice(0, 200));
+    deploymentFiles.push({ file: rel, sha, size: buf.length });
+  } else {
+    deploymentFiles.push({ file: rel, data: buf.toString("utf-8"), encoding: "utf-8" });
+  }
+}
 
 console.log("Creating production deployment...");
 const body = { name: "ad-maker", target: "production", files: deploymentFiles };
