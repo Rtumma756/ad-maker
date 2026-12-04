@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Make my ad — image, poster & video ads</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23ff5e62'/%3E%3Ctext x='16' y='22' font-size='18' text-anchor='middle' fill='white' font-family='sans-serif' font-weight='bold'%3E▶%3C/text%3E%3C/svg%3E">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div id="app">
+  <header class="topbar">
+    <div class="logo">🎬 Make my ad</div>
+    <button id="btn-my-ads" class="ghost-btn" type="button">My ads <span id="ads-count" class="count-badge">0</span></button>
+  </header>
+
+  <!-- ============ HOME ============ -->
+  <main id="view-home" class="view active">
+    <section class="hero scene-home">
+      <h1>Make an ad in 3 steps</h1>
+      <p class="lede">Image, poster or video — with your voice on it.</p>
+      <button id="btn-start" class="primary-btn" type="button">Start a new ad →</button>
+      <div class="steps-mini">
+        <div class="mini-step"><span class="mini-num">1</span><span>Pick format</span></div>
+        <div class="mini-step"><span class="mini-num">2</span><span>Design it</span></div>
+        <div class="mini-step"><span class="mini-num">3</span><span>Preview &amp; export</span></div>
+      </div>
+    </section>
+
+    <section class="howto">
+      <h2>See how it works</h2>
+      <div class="howto-card">
+        <canvas id="howto-canvas" width="360" height="202" aria-label="Animated sample ad"></canvas>
+        <p class="howto-cap">A 15-second video ad — headline slides in, voiceover plays, then export.</p>
+      </div>
+    </section>
+
+    <section class="my-ads">
+      <div class="section-head">
+        <h2>My ads</h2>
+        <button id="btn-reset-demo" class="ghost-btn small" type="button">Reset demo</button>
+      </div>
+      <p id="my-ads-empty" class="muted">No ads yet — start one above.</p>
+      <ul id="ads-list" class="ads-list"></ul>
+    </section>
+  </main>
+
+  <!-- ============ BUILDER ============ -->
+  <main id="view-builder" class="view">
+    <nav class="stepper" id="stepper" aria-label="Ad steps">
+      <button class="step-dot active" data-step="1" type="button"><span class="dot-num">1</span> Pick format</button>
+      <button class="step-dot" data-step="2" type="button"><span class="dot-num">2</span> Design it</button>
+      <button class="step-dot" data-step="3" type="button"><span class="dot-num">3</span> Preview &amp; export</button>
+    </nav>
+
+    <!-- STEP 1 -->
+    <section id="step-1" class="step-pane active scene-s1">
+      <h2>What are you making?</h2>
+      <div id="format-grid" class="format-grid"></div>
+      <h3>Pick a template</h3>
+      <div id="template-grid" class="template-grid"></div>
+      <div class="nav-row">
+        <button class="ghost-btn" type="button" data-nav="home">← Home</button>
+        <button class="primary-btn" type="button" data-goto="2">Design it →</button>
+      </div>
+    </section>
+
+    <!-- STEP 2 -->
+    <section id="step-2" class="step-pane scene-s2">
+      <h2>Design it</h2>
+      <div class="editor">
+        <div class="preview-wrap">
+          <canvas id="preview-canvas" width="540" height="540" aria-label="Live ad preview"></canvas>
+          <p class="muted small" id="preview-size-label">1080 × 1080 · Square</p>
+        </div>
+        <div class="fields">
+          <div class="ai-panel">
+            <span class="field-label">✨ Imagine it — AI image</span>
+            <textarea id="f-prompt" rows="2" maxlength="500" placeholder="A cozy coffee shop, latte art, warm morning light…"></textarea>
+            <div id="style-row" class="chips"></div>
+            <div class="ai-row">
+              <button id="btn-gen-image" class="primary-btn" type="button">✨ Generate image</button>
+              <button id="btn-regen-image" class="ghost-btn" type="button" hidden>↻ Regenerate</button>
+            </div>
+            <p id="ai-image-status" class="muted small" role="status"></p>
+          </div>
+          <div class="ai-row">
+            <button id="btn-ai-copy" class="ghost-btn" type="button">✨ Suggest copy with AI</button>
+          </div>
+          <div id="copy-options" class="copy-options"></div>
+          <p id="ai-copy-status" class="muted small" role="status"></p>
+          <label>Headline
+            <input id="f-headline" type="text" maxlength="60" placeholder="BIG SALE">
+          </label>
+          <label>Subtext
+            <textarea id="f-sub" rows="2" maxlength="140" placeholder="Up to 50% off everything."></textarea>
+          </label>
+          <label>Button text
+            <input id="f-cta" type="text" maxlength="24" placeholder="Shop now">
+          </label>
+          <label>Business name
+            <input id="f-brand" type="text" maxlength="40" placeholder="My Business">
+          </label>
+          <div class="field-group">
+            <span class="field-label">Background</span>
+            <div id="bg-swatches" class="swatches"></div>
+            <div id="pattern-row" class="chips"></div>
+            <label class="upload-btn">📷 Upload your own photo
+              <input id="f-upload" type="file" accept="image/*" hidden>
+            </label>
+            <p id="upload-note" class="muted small"></p>
+          </div>
+          <div class="field-group">
+            <span class="field-label">Text colour</span>
+            <div id="text-colors" class="swatches"></div>
+          </div>
+          <div class="field-group">
+            <span class="field-label">Font</span>
+            <div id="font-row" class="chips"></div>
+          </div>
+          <div class="field-group">
+            <span class="field-label">Layout</span>
+            <div id="layout-row" class="chips"></div>
+          </div>
+          <p id="design-problems" class="problems" role="alert"></p>
+        </div>
+      </div>
+      <div class="nav-row">
+        <button class="ghost-btn" type="button" data-goto="1">← Format</button>
+        <button class="primary-btn" type="button" data-goto="3">Preview &amp; export →</button>
+      </div>
+    </section>
+
+    <!-- STEP 3 -->
+    <section id="step-3" class="step-pane scene-s3">
+      <h2>Preview &amp; export</h2>
+      <div class="preview-wrap big">
+        <canvas id="final-canvas" width="540" height="540" aria-label="Final ad preview"></canvas>
+        <p class="muted small" id="final-size-label">1080 × 1080 · Square</p>
+      </div>
+      <div id="video-controls" class="video-controls" hidden>
+        <button id="btn-play" class="primary-btn" type="button">▶ Play preview</button>
+        <div class="progress"><div id="video-progress" class="progress-fill"></div></div>
+        <span id="video-time" class="muted small">0:00 / 0:15</span>
+      </div>
+
+      <div id="audio-section" class="audio-section" hidden>
+        <h3>Sound for your video</h3>
+        <div class="ai-voice">
+          <span class="field-label">🔊 AI voiceover — natural voice</span>
+          <textarea id="f-voice-script" rows="2" maxlength="200" placeholder="Your big sale is on now. Up to fifty percent off, this weekend only."></textarea>
+          <div class="ai-row">
+            <button id="btn-gen-voice" class="primary-btn" type="button">🔊 Generate AI voice</button>
+            <span id="voice-count" class="muted small">0 / 200</span>
+          </div>
+          <p id="ai-voice-status" class="muted small" role="status"></p>
+        </div>
+        <p class="muted small" style="margin-top:12px">Or record your own voice:</p>
+        <div class="audio-row">
+          <button id="btn-record" class="record-btn" type="button">🎙️ Tap to record voiceover</button>
+          <span id="record-timer" class="timer" hidden>0:00 / 2:00</span>
+        </div>
+        <p id="record-error" class="problems" role="alert"></p>
+        <p class="muted small">One tap = one take. Tap again to stop. Max 2:00. iPhone: tap, speak, tap to stop.</p>
+        <div id="takes-list" class="takes-list"></div>
+        <label class="check-row"><input id="f-music" type="checkbox"> Add a music bed (built-in, no download)</label>
+      </div>
+
+      <div class="export-row">
+        <button id="btn-export-png" class="primary-btn" type="button">⬇ Download PNG</button>
+        <button id="btn-export-video" class="primary-btn" type="button" hidden>⬇ Export video (.webm)</button>
+      </div>
+      <p id="export-status" class="muted small" role="status"></p>
+      <div class="nav-row">
+        <button class="ghost-btn" type="button" data-goto="2">← Design</button>
+        <button id="btn-save-ad" class="primary-btn" type="button">Save to My ads</button>
+      </div>
+    </section>
+  </main>
+</div>
+
+<script src="lib.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

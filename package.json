@@ -1,0 +1,11 @@
+{
+  "name": "ad-maker",
+  "version": "1.0.0",
+  "description": "Make my ad — image, poster and video ads in the browser. Free, no sign-in, no backend.",
+  "private": true,
+  "scripts": {
+    "regression": "node tests/regression.mjs && node tests/e2e.spec.mjs",
+    "test": "node tests/regression.mjs",
+    "e2e": "node tests/e2e.spec.mjs"
+  }
+}
