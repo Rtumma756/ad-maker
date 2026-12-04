@@ -17,6 +17,7 @@ const EXCLUDE_FILES = new Set(["scripts/deploy-vercel.mjs", "scripts/.vercel-pro
 
 function listFiles(dir, out = []) {
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (entry.isSymbolicLink()) continue; // e.g. node_modules -> CRM checkout
     const full = path.join(dir, entry.name);
     const rel = path.relative(ROOT, full);
     if (entry.isDirectory()) {
@@ -64,9 +65,11 @@ if (projectId) body.project = projectId;
 else body.projectSettings = { framework: null };
 const dep = await callTool("create_deployment", { teamId: TEAM_ID, requestBody: body });
 console.log(JSON.stringify(dep, null, 2));
-const pid = dep?.projectId || dep?.project?.id;
+const d = dep?.result?.deployment || dep;
+const pid = d?.project?.id || dep?.projectId;
 if (pid && pid !== projectId) {
   fs.writeFileSync(STATE_FILE, JSON.stringify({ projectId: pid }, null, 2));
   console.log("Saved projectId:", pid);
 }
-if (dep?.url) console.log("Live URL: https://" + dep.url);
+if (d?.url) console.log("Live URL: https://" + d.url);
+console.log("Deployment id:", d?.id, "state:", d?.readyState || d?.state);

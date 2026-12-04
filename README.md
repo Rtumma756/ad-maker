@@ -4,7 +4,7 @@ Prompt-to-ad in the browser: type what you imagine, the models bring it to
 life. Image ads, posters, and video ads with audio. Free, no sign-in, no
 backend of your own — just serverless `/api` routes calling free-tier models.
 
-**Live:** https://ad-maker-rtumma756.vercel.app (pending first deploy — see below)
+**Live:** https://ad-maker-rtumma756.vercel.app
 **Repo:** https://github.com/Rtumma756/ad-maker
 
 ## What it does (v1)
