@@ -80,16 +80,23 @@
     if (!state.draft) state.draft = L.blankDesign();
     // Backfill new draft fields for drafts saved before this round.
     state.draft = { ...L.blankDesign(), ...state.draft };
-    hist = L.historyNew(JSON.stringify(state.draft));
+    // Undo/redo history survives a reload too: restore the stored chain,
+    // or start a fresh one from the restored draft.
+    try {
+      const raw = localStorage.getItem(LS_KEY);
+      const p = raw ? JSON.parse(raw) : null;
+      hist = L.historyRestore(p && p.history, JSON.stringify(state.draft));
+    } catch (e) { hist = L.historyNew(JSON.stringify(state.draft)); }
   }
   function saveState() {
-    try { localStorage.setItem(LS_KEY, JSON.stringify({ ads: state.ads, draft: state.draft, imageHistory })); } catch (e) { /* ignore */ }
+    try { localStorage.setItem(LS_KEY, JSON.stringify({ ads: state.ads, draft: state.draft, imageHistory, history: L.historySerialize(hist) })); } catch (e) { /* ignore */ }
     updateDraftSaved();
   }
   // Draft changed by a discrete action: record it for undo/redo, persist,
   // and stamp the "draft saved" note.
   function draftChanged() {
     restoredDraft = false; // the user is editing now — the restored note has served its purpose
+    clearTimeout(draftSaveTimer); // a pending typing push must not land after this one
     hist = L.historyPush(hist, JSON.stringify(state.draft));
     saveState();
     updateUndoRedo();
@@ -116,6 +123,7 @@
   }
   function applyHistory(next) {
     hist = next;
+    clearTimeout(draftSaveTimer); // a pending typing push must not land after an undo/redo
     state.draft = JSON.parse(hist.present);
     saveState(); updateUndoRedo();
     renderStep1(); renderPickers(); renderPreview();
@@ -322,7 +330,7 @@
   function showView(name) {
     state.view = name;
     Object.entries(views).forEach(([k, el]) => el.classList.toggle('active', k === name));
-    if (name === 'home') { stopVideo(); renderAdsList(); drawHowto(); }
+    if (name === 'home') { stopVideo(); renderAdsList(); drawHowto(); renderStartButton(); }
     window.scrollTo(0, 0);
   }
   // The export status line ("Saved … PNG.", "Saved to My ads.") describes
@@ -408,23 +416,55 @@
   $$('[data-goto]').forEach((b) => b.addEventListener('click', () => gotoStep(+b.dataset.goto)));
   $$('[data-nav="home"]').forEach((b) => b.addEventListener('click', () => showView('home')));
   $('#btn-my-ads').addEventListener('click', () => showView('home'));
-  $('#btn-start').addEventListener('click', () => {
+  // A saved draft is resumed, not discarded: after a reload the home
+  // button says "Continue your ad →" and opens the builder with the
+  // restored draft (headline, style, prompt, format, undo history all
+  // intact). "Start fresh" is the explicit way to a blank ad — the old
+  // code blanked the draft on every Start click, so a reload silently
+  // lost the whole ad.
+  function renderStartButton() {
+    const start = $('#btn-start'), fresh = $('#btn-start-fresh');
+    if (!start || !fresh) return;
+    if (restoredDraft) {
+      start.textContent = 'Continue your ad →';
+      fresh.hidden = false;
+    } else {
+      start.textContent = 'Start a new ad →';
+      fresh.hidden = true;
+    }
+  }
+  function startFreshAd() {
     state.editingId = null; state.draft = L.blankDesign(); voiceScriptKey = null;
     restoredDraft = false;
     hist = L.historyNew(JSON.stringify(state.draft)); updateUndoRedo();
-    saveState(); showView('builder'); gotoStep(1);
+    saveState(); renderStartButton(); showView('builder'); gotoStep(1);
+  }
+  $('#btn-start').addEventListener('click', () => {
+    if (restoredDraft) {
+      // Resume the saved draft exactly as it was.
+      state.editingId = null; voiceScriptKey = null;
+      updateUndoRedo();
+      showView('builder'); gotoStep(1);
+      return;
+    }
+    startFreshAd();
   });
+  $('#btn-start-fresh').addEventListener('click', startFreshAd);
 
   /* ---------------- step 1: format + template ---------------- */
   function renderStep1() {
     const d = state.draft;
-    // Platform presets are shortcuts to the six real formats.
+    // Platform presets are shortcuts to the six real formats. The selected
+    // preset is the stored preset id — NOT the format: TikTok and YouTube
+    // Shorts both map to video-15, so a format match lit both ✓ at once.
+    // A direct format pick clears the preset (no preset is "the" one).
     $('#preset-row').innerHTML = L.PLATFORM_PRESETS.map((p) =>
-      `<button type="button" class="chip ${d.format === p.format ? 'selected' : ''}" data-preset="${p.id}" aria-pressed="${d.format === p.format}" title="${p.note}">${p.name}</button>`).join('');
+      `<button type="button" class="chip ${d.preset === p.id ? 'selected' : ''}" data-preset="${p.id}" aria-pressed="${d.preset === p.id}" title="${p.note}">${p.name}</button>`).join('');
     $$('#preset-row .chip').forEach((b) => b.addEventListener('click', () => {
       const p = L.getPlatformPreset(b.dataset.preset);
       if (!p) return;
-      state.draft.format = p.format; draftChanged(); renderStep1(); clearExportStatus();
+      state.draft.preset = p.id; state.draft.format = p.format;
+      draftChanged(); renderStep1(); renderPreview(); clearExportStatus();
     }));
     $('#format-grid').innerHTML = L.FORMATS.map((f) => {
       const portrait = f.h >= f.w;
@@ -440,10 +480,11 @@
       return `<button type="button" class="template-card ${d.template === t.id ? 'selected' : ''}" data-template="${t.id}" aria-pressed="${d.template === t.id}" aria-label="Template ${t.name}" style="background:${g.css}">${t.name}</button>`;
     }).join('');
     $$('#format-grid .format-card').forEach((b) => b.addEventListener('click', () => {
-      state.draft.format = b.dataset.format; draftChanged(); renderStep1(); clearExportStatus();
+      state.draft.preset = null; // picked directly, not via a preset
+      state.draft.format = b.dataset.format; draftChanged(); renderStep1(); renderPreview(); clearExportStatus();
     }));
     $$('#template-grid .template-card').forEach((b) => b.addEventListener('click', () => {
-      state.draft = L.applyTemplate(state.draft, b.dataset.template); draftChanged(); renderStep1(); clearExportStatus();
+      state.draft = L.applyTemplate(state.draft, b.dataset.template); draftChanged(); renderStep1(); renderPreview(); clearExportStatus();
     }));
   }
 
@@ -526,6 +567,7 @@
     $('#f-sub').value = d.sub || '';
     $('#f-cta').value = d.cta || '';
     $('#f-brand').value = d.brand || '';
+    $('#f-prompt').value = d.imagePrompt || '';
     $('#upload-note').textContent = d.imageKey ? 'Photo attached — pick a gradient above to switch back.' : '';
     // Video motion controls only make sense for video formats.
     $('#anim-group').hidden = !L.isVideoFormat(d.format);
@@ -564,7 +606,7 @@
       const key = 'img-' + Date.now();
       await idbPut('images', key, dataUrl);
       imageCache.delete(key);
-      state.draft.imageKey = key; saveState();
+      state.draft.imageKey = key; draftChanged();
       $('#upload-note').textContent = 'Photo attached.';
       renderPickers(); renderPreview();
     } catch (err) {
@@ -575,12 +617,22 @@
   /* ---------------- AI: prompt-to-image, copy, voice ---------------- */
   // All model calls go through the server-side /api routes — keys never
   // reach the browser. Any failure falls back gracefully to templates/upload.
-  let aiStyle = 'photo';
+  // The image style lives IN the draft (state.draft.imageStyle): the old
+  // module-level variable was never persisted, so a reload silently reset
+  // Premium back to Photo.
   function renderStyleChips() {
+    const cur = state.draft.imageStyle || 'photo';
     $('#style-row').innerHTML = L.IMAGE_STYLES.map((s) =>
-      `<button type="button" class="chip ${aiStyle === s.id ? 'selected' : ''}" data-style="${s.id}" aria-pressed="${aiStyle === s.id}">${s.name}</button>`).join('');
-    $$('#style-row .chip').forEach((b) => b.addEventListener('click', () => { aiStyle = b.dataset.style; renderStyleChips(); }));
+      `<button type="button" class="chip ${cur === s.id ? 'selected' : ''}" data-style="${s.id}" aria-pressed="${cur === s.id}">${s.name}</button>`).join('');
+    $$('#style-row .chip').forEach((b) => b.addEventListener('click', () => {
+      state.draft.imageStyle = b.dataset.style; draftChanged(); renderStyleChips();
+    }));
   }
+  // The "Imagine it" prompt is draft state too — typed words must survive
+  // a reload exactly like the headline does.
+  $('#f-prompt').addEventListener('input', (e) => {
+    state.draft.imagePrompt = e.target.value; draftChangedSoon();
+  });
   // Safari (iPhone/Mac) records real MP4; Chrome does not. The check runs
   // live so the button only ever appears where it can work.
   function mp4MimeSupported() {
@@ -664,7 +716,7 @@
     // One automatic retry: free-tier functions can time out on a slow first call.
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
-        const r = await apiPost('/api/generate-image', { prompt, style: aiStyle, aspect: L.aspectForFormat(state.draft.format) }, 55000);
+        const r = await apiPost('/api/generate-image', { prompt, style: state.draft.imageStyle || 'photo', aspect: L.aspectForFormat(state.draft.format) }, 55000);
         if (r.ok) {
           const data = await r.json();
           if (!data.image) throw new Error('no image');
@@ -672,7 +724,7 @@
           await idbPut('images', key, data.image);
           imageCache.delete(key);
           state.draft.imageKey = key;
-          imageHistory.unshift({ key, prompt, style: aiStyle, createdAt: Date.now(), thumb: await makeThumb(data.image) });
+          imageHistory.unshift({ key, prompt, style: state.draft.imageStyle || 'photo', createdAt: Date.now(), thumb: await makeThumb(data.image) });
           imageHistory = imageHistory.slice(0, 5);
           draftChanged();
           stopProgress();
@@ -718,7 +770,10 @@
       $$('#copy-options .copy-option').forEach((b) => b.addEventListener('click', () => {
         const o = opts[+b.dataset.copy];
         state.draft.headline = o.headline; state.draft.sub = o.sub; state.draft.cta = o.cta;
-        saveState(); syncEditor();
+        // Atomic history: this MUST push a history entry. The old code
+        // only saved, so Undo stepped back past the applied copy AND the
+        // format change, and Redo restored the format without the headline.
+        draftChanged(); syncEditor();
         status.textContent = 'Applied — tweak it as you like.';
       }));
     } catch (e) {
@@ -767,7 +822,7 @@
       const name = 'AI voice · ' + text.slice(0, 28) + (text.length > 28 ? '…' : '');
       audioCache.set(id, { blob, url, duration: 0, name });
       takes.push({ id, duration: 0, name, createdAt: Date.now() });
-      state.draft.voiceTakeId = id; saveState();
+      state.draft.voiceTakeId = id; draftChanged();
       status.textContent = 'AI voice ready and attached — play it below to hear it.';
       renderTakes();
     } catch (e) {
@@ -877,7 +932,7 @@
     updateShareButtons();
   }
   $('#f-filename').addEventListener('input', (e) => {
-    state.draft.fileName = e.target.value; saveState();
+    state.draft.fileName = e.target.value; draftChangedSoon();
   });
   // Share / Copy image appear only when there is a real file to share and
   // the browser genuinely supports it — no fake share links.
@@ -915,7 +970,7 @@
       showToast('Copy isn’t supported in this browser — download works instead.');
     }
   });
-  $('#f-music').addEventListener('change', (e) => { state.draft.music = e.target.checked; saveState(); });
+  $('#f-music').addEventListener('change', (e) => { state.draft.music = e.target.checked; draftChanged(); });
 
   /* ---- audio mix: volumes, voice offset/trim, separate previews ---- */
   function bindMixSlider(id, labelId, key, fmt) {
@@ -1093,14 +1148,14 @@
       if (take) new Audio(take.url).play().catch(() => {});
     }));
     $$('#takes-list [data-attach]').forEach((b) => b.addEventListener('click', () => {
-      state.draft.voiceTakeId = b.dataset.attach; saveState(); renderTakes();
+      state.draft.voiceTakeId = b.dataset.attach; draftChanged(); renderTakes();
     }));
     $$('#takes-list [data-del-take]').forEach((b) => b.addEventListener('click', async () => {
       const id = b.dataset.delTake;
       await idbDel('audio', id);
       audioCache.delete(id);
       takes = takes.filter((t) => t.id !== id);
-      if (state.draft.voiceTakeId === id) { state.draft.voiceTakeId = null; saveState(); }
+      if (state.draft.voiceTakeId === id) { state.draft.voiceTakeId = null; draftChanged(); }
       renderTakes();
     }));
   }
@@ -1314,7 +1369,7 @@
     hist = L.historyNew(JSON.stringify(state.draft)); updateUndoRedo();
     clearExportStatus();
     seedAds();
-    renderStep1(); renderAdsList(); drawHowto(); renderHistory();
+    renderStep1(); renderAdsList(); drawHowto(); renderHistory(); renderStartButton();
   });
 
   /* ---------------- how-it-works strip ---------------- */

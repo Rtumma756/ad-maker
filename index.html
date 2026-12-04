@@ -20,6 +20,7 @@
       <h1>Make an ad in 3 steps</h1>
       <p class="lede">Image, poster or video — with your voice on it.</p>
       <button id="btn-start" class="primary-btn" type="button">Start a new ad →</button>
+      <button id="btn-start-fresh" class="ghost-btn" type="button" hidden>Start fresh</button>
       <div class="steps-mini">
         <div class="mini-step"><span class="mini-num">1</span><span>Pick format</span></div>
         <div class="mini-step"><span class="mini-num">2</span><span>Design it</span></div>
@@ -150,13 +151,14 @@
             <span class="field-label">Video motion</span>
             <div id="anim-type-row" class="chips"></div>
             <div class="anim-sub">
-              <label>Speed
+              <label>Motion speed
                 <div id="anim-speed-row" class="chips"></div>
               </label>
               <label>Text entrance
                 <div id="anim-entrance-row" class="chips"></div>
               </label>
             </div>
+            <p class="muted small">Motion speed paces the text and zoom — it doesn’t change the video length.</p>
           </div>
           <p id="design-problems" class="problems" role="alert"></p>
         </div>

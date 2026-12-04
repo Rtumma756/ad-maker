@@ -318,6 +318,25 @@ const AdLib = (() => {
   function historyNew(snapshot, max) {
     return { past: [], present: snapshot, future: [], max: max || 50 };
   }
+  // Persisted form: { past, present, future } — plain JSON, no functions.
+  // The app stores this beside the draft so Undo/Redo survive a reload.
+  function historySerialize(h) {
+    return { past: (h.past || []).slice(-50), present: h.present, future: (h.future || []).slice(0, 50) };
+  }
+  // Restore a stored history, or a fresh one when the stored value is
+  // missing/corrupt. Snapshots must be strings that parse as JSON.
+  function historyRestore(obj, fallbackSnapshot, max) {
+    const ok = (a) => Array.isArray(a) && a.every((s) => typeof s === 'string');
+    try {
+      if (obj && typeof obj.present === 'string' && ok(obj.past) && ok(obj.future)) {
+        JSON.parse(obj.present);
+        obj.past.forEach((s) => JSON.parse(s));
+        obj.future.forEach((s) => JSON.parse(s));
+        return { past: obj.past.slice(-(max || 50)), present: obj.present, future: obj.future.slice(0, max || 50), max: max || 50 };
+      }
+    } catch (e) { /* fall through */ }
+    return historyNew(fallbackSnapshot, max);
+  }
   function historyPush(h, snapshot) {
     if (JSON.stringify(snapshot) === JSON.stringify(h.present)) return h;
     const past = [...h.past, h.present].slice(-(h.max || 50));
@@ -419,6 +438,9 @@ const AdLib = (() => {
       gradient: 'sunset', pattern: 'none', font: 'bold', layout: 'center',
       textColor: '#ffffff', accentColor: '#ffffff',
       imageKey: null, // IndexedDB key when the user uploads a photo
+      imagePrompt: '', // the "Imagine it" words — part of the draft, so a reload keeps them
+      imageStyle: 'photo', // AI image style id — also draft state, never a loose variable
+      preset: null, // platform preset id that picked this format; null = picked directly
       voiceTakeId: null, music: false,
       // video animation + audio (round Dec 4)
       animType: 'rise', animSpeed: 1, animEntrance: 'normal',
@@ -446,6 +468,7 @@ const AdLib = (() => {
     sanitizeFileName, exportFileNameCustom,
     ZOOM_LEVELS, getZoom, zoomWidthPct,
     historyNew, historyPush, historyUndo, historyRedo,
+    historySerialize, historyRestore,
     hexLuminance, contrastRatio, isLightGradient, textShadowFor,
     validateDesign, VOICE_MAX_SECONDS, voiceOverLimit,
     IMAGE_STYLES, getImageStyle, aspectForFormat, buildImagePrompt,

@@ -624,6 +624,154 @@ try {
   check('CSS has visible focus styles', cssText.includes(':focus-visible'));
   check('CSS has the desktop breakpoint', cssText.includes('@media (min-width: 900px)'));
   await desk.close();
+
+  // 18. Fix round (Dec 4) — the 7 acceptance-test failures.
+  // Stub the AI routes so copy + voice succeed without a backend.
+  await page.route('**/api/generate-copy', async (route) => {
+    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ options: [
+      { headline: 'Fresh Drop Alert', sub: 'New styles just landed.', cta: 'Shop the drop' },
+      { headline: 'Weekend Treat', sub: 'Something special for you.', cta: 'Grab yours' },
+      { headline: 'Limited Offer', sub: 'While stocks last.', cta: 'Claim now' },
+    ] }) });
+  });
+  const wavBuf = (() => {
+    const data = Buffer.alloc(44 + 16000, 0);
+    data.write('RIFF', 0); data.writeUInt32LE(36 + 16000, 4); data.write('WAVE', 8);
+    data.write('fmt ', 12); data.writeUInt32LE(16, 16); data.writeUInt16LE(1, 20);
+    data.writeUInt16LE(1, 22); data.writeUInt32LE(8000, 24); data.writeUInt32LE(16000, 28);
+    data.writeUInt16LE(2, 32); data.writeUInt16LE(16, 34); data.write('data', 36);
+    data.writeUInt32LE(16000, 40);
+    return data;
+  })();
+  await page.route('**/api/tts', async (route) => {
+    await route.fulfill({ status: 200, contentType: 'audio/wav', body: wavBuf });
+  });
+
+  // 18a. Draft restore across a reload: headline, prompt, style, format,
+  // note, and undo history all survive; Start offers to continue.
+  await page.evaluate(() => localStorage.clear());
+  await page.goto(`http://127.0.0.1:${PORT}/`, { waitUntil: 'networkidle' });
+  await page.click('#btn-start');
+  await page.click('[data-preset="ig-story"]');
+  await page.click('[data-goto="2"]');
+  await page.waitForTimeout(300);
+  await page.fill('#f-headline', 'Reload Test Headline');
+  await page.waitForTimeout(1200);
+  await page.fill('#f-prompt', 'a cozy coffee shop, latte art, warm morning light');
+  await page.click('#style-row [data-style="premium"]');
+  await page.waitForTimeout(300);
+  await page.reload({ waitUntil: 'networkidle' });
+  await page.waitForTimeout(400);
+  check('Start offers to continue the saved draft', (await page.locator('#btn-start').textContent()).includes('Continue your ad'));
+  check('Start fresh appears with a saved draft', await page.locator('#btn-start-fresh').isVisible());
+  await page.click('#btn-start');
+  await page.click('[data-goto="2"]');
+  await page.waitForTimeout(300);
+  check('headline survives reload', (await page.locator('#f-headline').inputValue()) === 'Reload Test Headline');
+  check('image prompt survives reload', (await page.locator('#f-prompt').inputValue()) === 'a cozy coffee shop, latte art, warm morning light');
+  check('Premium style survives reload', await page.locator('#style-row [data-style="premium"].selected').isVisible());
+  check('Story format survives reload', (await page.locator('#preview-size-label').textContent()).includes('1920'));
+  check('"Draft restored" note shows after reload', (await page.locator('#draft-saved').textContent()).includes('Draft restored'));
+  check('Undo is enabled after reload (history survived)', await page.locator('#btn-undo').isEnabled());
+
+  // 18b. Undo/redo is atomic: applying suggested copy pushes one entry
+  // holding the WHOLE draft, so undo/redo never split headline and format.
+  await page.click('.step-dot[data-step="1"]');
+  await page.click('[data-preset="ig-post"]');
+  await page.click('[data-preset="ig-story"]');
+  await page.click('[data-goto="2"]');
+  await page.waitForTimeout(300);
+  await page.click('#btn-ai-copy');
+  await page.waitForTimeout(500);
+  await page.click('#copy-options .copy-option');
+  await page.waitForTimeout(300);
+  check('suggested copy applied', (await page.locator('#f-headline').inputValue()) === 'Fresh Drop Alert');
+  await page.click('#btn-undo');
+  await page.waitForTimeout(300);
+  check('undo reverts the headline but keeps the Story format',
+    (await page.locator('#f-headline').inputValue()) === 'Reload Test Headline'
+    && (await page.locator('#preview-size-label').textContent()).includes('1920'));
+  await page.click('#btn-redo');
+  await page.waitForTimeout(300);
+  check('redo restores both the headline and the Story format',
+    (await page.locator('#f-headline').inputValue()) === 'Fresh Drop Alert'
+    && (await page.locator('#preview-size-label').textContent()).includes('1920'));
+
+  // 18c. Preset carries into step 2, and presets are mutually exclusive.
+  await page.click('.step-dot[data-step="1"]');
+  await page.click('[data-preset="ig-story"]');
+  await page.click('[data-goto="2"]');
+  await page.waitForTimeout(300);
+  check('preset Story carries into step 2', (await page.locator('#preview-size-label').textContent()).includes('1920'));
+  await page.click('.step-dot[data-step="1"]');
+  await page.click('[data-preset="tiktok"]');
+  await page.click('[data-preset="shorts"]');
+  const selPresets = await page.evaluate(() => [...document.querySelectorAll('#preset-row .chip.selected')].map((c) => c.dataset.preset));
+  check('only one preset selected at a time', selPresets.length === 1 && selPresets[0] === 'shorts', JSON.stringify(selPresets));
+
+  // 18d. Voice-take row fits inside the Sound card at 390px.
+  await page.click('[data-preset="tiktok"]');
+  await page.click('[data-goto="2"]');
+  await page.click('[data-goto="3"]');
+  await page.waitForTimeout(300);
+  await page.fill('#f-voice-script', 'Something new is here. Meet the next big thing. Be first to try it.');
+  await page.click('#btn-gen-voice');
+  await page.waitForTimeout(1500);
+  const takeFit = await page.evaluate(() => {
+    const row = document.querySelector('.take-row');
+    const card = document.querySelector('.audio-section');
+    if (!row || !card) return null;
+    const del = [...row.querySelectorAll('button')].pop();
+    return {
+      delRight: Math.round(del.getBoundingClientRect().right),
+      cardRight: Math.round(card.getBoundingClientRect().right),
+      scroll: card.scrollWidth, client: card.clientWidth,
+    };
+  });
+  check('voice-take Delete button is inside the card', !!takeFit && takeFit.delRight <= takeFit.cardRight - 14, JSON.stringify(takeFit));
+  check('Sound card has no horizontal overflow', !!takeFit && takeFit.scroll === takeFit.client, JSON.stringify(takeFit));
+
+  // 18e. Motion speed is labelled honestly (animation-only, length unchanged).
+  await page.click('.step-dot[data-step="2"]');
+  await page.waitForTimeout(300);
+  const motionText = await page.evaluate(() => document.querySelector('#anim-group').parentElement.textContent);
+  check('speed is labelled Motion speed', /Motion speed/.test(motionText));
+  check('note says it does not change the video length', /doesn.t change the video length/.test(motionText));
+
+  // 18f. Start fresh blanks the draft; Start goes back to "Start a new ad".
+  await page.reload({ waitUntil: 'networkidle' });
+  await page.waitForTimeout(400);
+  await page.click('#btn-start-fresh');
+  await page.click('[data-goto="2"]');
+  await page.waitForTimeout(300);
+  check('Start fresh gives a blank headline', (await page.locator('#f-headline').inputValue()) === 'BIG SALE');
+  check('Start fresh gives the Square format', (await page.locator('#preview-size-label').textContent()).includes('1080 × 1080'));
+  await page.click('#btn-my-ads'); // topbar home — step 2 has no ← Home button
+  await page.waitForTimeout(300);
+  check('Start button is back to "Start a new ad" after a fresh start', (await page.locator('#btn-start').textContent()).includes('Start a new ad'));
+
+  // 18g. Sticky preview, measured for real: scroll 900px, the column must
+  // sit at the 76px offset on steps 2 and 3 (the old suite only checked
+  // the computed position, which passes even when sticky never engages).
+  const desk2 = await browser.newPage({ viewport: { width: 1280, height: 844 } });
+  await desk2.goto(`http://127.0.0.1:${PORT}/`, { waitUntil: 'networkidle' });
+  await desk2.click('#btn-start');
+  await desk2.click('[data-format="video-15"]'); // step 3 must be tall enough to scroll
+  await desk2.click('[data-goto="2"]');
+  await desk2.waitForTimeout(400);
+  await desk2.evaluate(() => window.scrollTo(0, 900));
+  await desk2.waitForTimeout(400);
+  const stick2 = await desk2.evaluate(() => Math.round(document.querySelector('#step-2 .preview-col').getBoundingClientRect().top));
+  check('step 2 preview sticks at 76px after scrolling', Math.abs(stick2 - 76) < 30, 'top=' + stick2);
+  await desk2.click('[data-goto="3"]');
+  await desk2.waitForTimeout(300);
+  await desk2.evaluate(() => window.scrollTo(0, 0));
+  await desk2.waitForTimeout(200);
+  await desk2.evaluate(() => window.scrollTo(0, 900));
+  await desk2.waitForTimeout(400);
+  const stick3 = await desk2.evaluate(() => Math.round(document.querySelector('#step-3 .preview-col').getBoundingClientRect().top));
+  check('step 3 preview sticks at 76px after scrolling', Math.abs(stick3 - 76) < 30, 'top=' + stick3);
+  await desk2.close();
 } catch (e) {
   console.log('  FAIL e2e threw: ' + (e && e.message));
   failures++;

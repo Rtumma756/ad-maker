@@ -50,6 +50,8 @@ try {
   await page.waitForTimeout(400);
   // Animation controls live on step 2 (the editor); audio mix on step 3.
   check('animation group live for video', await page.locator('#anim-group').isVisible());
+  const motionNote = await page.evaluate(() => document.querySelector('#anim-group').parentElement.textContent);
+  check('motion speed labelled honestly live', /Motion speed/.test(motionNote) && /doesn.t change the video length/.test(motionNote));
   await page.click('[data-goto="3"]');
   await page.waitForTimeout(400);
   check('audio mix sliders live', await page.locator('#f-voice-vol').isVisible() && await page.locator('#f-music-vol').isVisible());
@@ -66,6 +68,23 @@ try {
   await page.click('#btn-undo');
   await page.waitForTimeout(300);
   check('undo works live', (await page.locator('#f-headline').inputValue()) === 'BIG SALE');
+  // Draft restore live: edit, reload, Start offers to continue, and the
+  // headline + style + format + note all come back.
+  await page.fill('#f-headline', 'Live Restore');
+  await page.waitForTimeout(1200);
+  await page.click('#style-row [data-style="premium"]');
+  await page.click('.step-dot[data-step="1"]');
+  await page.click('[data-preset="ig-story"]');
+  await page.reload({ waitUntil: 'networkidle' });
+  await page.waitForTimeout(500);
+  check('Start offers to continue live', (await page.locator('#btn-start').textContent()).includes('Continue your ad'));
+  await page.click('#btn-start');
+  await page.click('[data-goto="2"]');
+  await page.waitForTimeout(400);
+  check('headline survives reload live', (await page.locator('#f-headline').inputValue()) === 'Live Restore');
+  check('Premium style survives reload live', await page.locator('#style-row [data-style="premium"].selected').isVisible());
+  check('Story format survives reload live', (await page.locator('#preview-size-label').textContent()).includes('1920'));
+  check('"Draft restored" note live', (await page.locator('#draft-saved').textContent()).includes('Draft restored'));
   // Desktop layout (1280px): two-column editor, sticky preview.
   const desk = await browser.newPage({ viewport: { width: 1280, height: 900 } });
   await desk.goto(BASE + '/', { waitUntil: 'networkidle' });
@@ -80,11 +99,23 @@ try {
   });
   check('desktop two-column editor live', typeof grid === 'string' && grid.split(' ').length >= 2 && !grid.startsWith('none'), String(grid));
   check('desktop no overflow live', await desk.evaluate(() => document.documentElement.scrollWidth <= 1280));
-  check('desktop sticky preview live', await desk.evaluate(() => {
-    const el = document.querySelector('#step-2 .preview-col');
-    if (!el) return false;
-    return getComputedStyle(el).position === 'sticky';
-  }));
+  // Sticky measured for real: scroll 900px, the column must sit at 76px.
+  // (The old check only read the computed position, which passes even when
+  // sticky never engages — that is how the Dec 4 failure shipped green.)
+  await desk.evaluate(() => window.scrollTo(0, 900));
+  await desk.waitForTimeout(400);
+  const stickLive = await desk.evaluate(() => Math.round(document.querySelector('#step-2 .preview-col').getBoundingClientRect().top));
+  check('desktop sticky preview live (step 2, real scroll)', Math.abs(stickLive - 76) < 30, 'top=' + stickLive);
+  await desk.click('.step-dot[data-step="1"]');
+  await desk.click('[data-format="video-15"]');
+  await desk.click('[data-goto="3"]');
+  await desk.waitForTimeout(400);
+  await desk.evaluate(() => window.scrollTo(0, 0));
+  await desk.waitForTimeout(200);
+  await desk.evaluate(() => window.scrollTo(0, 900));
+  await desk.waitForTimeout(400);
+  const stickLive3 = await desk.evaluate(() => Math.round(document.querySelector('#step-3 .preview-col').getBoundingClientRect().top));
+  check('desktop sticky preview live (step 3, real scroll)', Math.abs(stickLive3 - 76) < 30, 'top=' + stickLive3);
   await desk.close();
 } catch (e) {
   console.log('  FAIL probe threw: ' + (e && e.message));

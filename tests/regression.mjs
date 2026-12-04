@@ -272,6 +272,28 @@ const bd = AdLib.blankDesign();
 check('draft defaults: animation + audio + filename',
   bd.animType === 'rise' && bd.animSpeed === 1 && bd.animEntrance === 'normal'
   && bd.musicVol === 0.5 && bd.voiceVol === 1 && bd.voiceOffset === 0 && bd.voiceTrim === 0 && bd.fileName === '');
+// Fix round Dec 4: the draft owns the prompt, the image style and the
+// preset id — all three used to live outside the draft (or nowhere) and
+// were silently lost on reload.
+check('draft defaults: prompt + style + preset are draft state',
+  bd.imagePrompt === '' && bd.imageStyle === 'photo' && bd.preset === null);
+// History survives a reload: serialize + restore round-trips, and corrupt
+// stored values fall back to a fresh history instead of throwing.
+const sA = JSON.stringify({ headline: 'A' }), sB = JSON.stringify({ headline: 'B' }), sC = JSON.stringify({ headline: 'C' });
+const hs = AdLib.historySerialize(AdLib.historyPush(AdLib.historyPush(AdLib.historyNew(sA), sB), sC));
+check('history serializes past/present/future', hs.present === sC && hs.past.length === 2 && hs.future.length === 0);
+const hr2 = AdLib.historyRestore(JSON.parse(JSON.stringify(hs)), sC);
+check('history restores the stored chain', hr2.present === sC && hr2.past.length === 2);
+const hu2 = AdLib.historyUndo(hr2);
+check('restored history undoes', hu2.present === sB && AdLib.historyRedo(hu2).present === sC);
+check('history restore falls back on garbage', AdLib.historyRestore(null, 'X').present === 'X');
+check('history restore falls back on a bad snapshot', AdLib.historyRestore({ past: [], present: '{nope', future: [] }, 'X').present === 'X');
+// Motion speed is animation-only by design: 0.5x stretches the entrances,
+// it never changes the video length (a 15s format stays 15s).
+const kfSlow = AdLib.videoKeyframes(15, { speed: 0.5 });
+const kfFast = AdLib.videoKeyframes(15, { speed: 1 });
+check('0.5x motion speed stretches entrances vs 1x', kfSlow.headlineDone > kfFast.headlineDone && kfSlow.ctaDone >= kfFast.ctaDone);
+check('2x motion speed compresses entrances vs 1x', AdLib.videoKeyframes(15, { speed: 2 }).headlineDone < kfFast.headlineDone);
 
 console.log(`\n${count - failures}/${count} passed`);
 process.exit(failures ? 1 : 0);

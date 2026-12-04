@@ -152,9 +152,61 @@ untested live flow is unfinished work.
     `MediaRecorder.isTypeSupported('video/mp4')` says yes; the suite
     checks the downloaded file for an ftyp box.
 
+## Fix round, Dec 4 (7 acceptance-test failures)
+
+36. **Draft restore actually restores (fix Dec 4):** the full draft —
+    headline, subtext, button, style, image prompt, format, template,
+    voice/music settings, animation settings — persists in localStorage
+    and comes back on reload with the "Draft restored from your last
+    session." note. Root causes: (a) "Start a new ad" blanked the draft
+    on every click, so a reload silently lost the ad — the home button
+    now says "Continue your ad →" when a saved draft exists, and "Start
+    fresh" is the explicit way to a blank ad; (b) the AI image style
+    lived in a module variable and the image prompt lived only in the
+    textarea — both are draft fields now (`imageStyle`, `imagePrompt`).
+37. **Undo/redo history survives a reload (fix Dec 4):** the history
+    chain is persisted beside the draft (`historySerialize` /
+    `historyRestore`, corrupt values fall back to a fresh history), so
+    Undo is enabled after a reload.
+38. **Undo/redo is atomic (fix Dec 4):** EVERY draft mutation goes
+    through `draftChanged()` (one history entry = one complete draft
+    snapshot). The suggested-copy apply path only saved without pushing,
+    so Undo stepped back past the copy AND the format change, and Redo
+    restored the format without the headline. Upload, AI voice, attach/
+    delete take, music toggle, and filename now push too; a pending
+    typing push is cancelled by `draftChanged()`/`applyHistory()` so it
+    can never land after an undo.
+39. **Sticky preview really sticks (fix Dec 4):** `#app` used
+    `overflow-x: hidden`, which turns it into a scroll container — a
+    sticky element inside a non-scrolling ancestor never sticks, so the
+    desktop preview scrolled away. Now `overflow-x: clip` (with `hidden`
+    as fallback), which clips without creating a scroll container. The
+    suite measures the real scrolled position (76px offset on steps 2
+    and 3) — the old check only read the computed `position`, which
+    passes even when sticky never engages; that is how this shipped green.
+40. **Preset selection carries into step 2 and is exclusive (fix Dec 4):**
+    the selected preset is the stored preset id (`draft.preset`), not
+    the format — TikTok and YouTube Shorts both map to video-15, so a
+    format match lit both ✓ at once. A direct format pick clears the
+    preset. Preset/format/template clicks also re-render the preview,
+    so a click that lands after a swipe-navigation still updates the
+    step 2/3 preview.
+41. **Voice-take row never overflows (fix Dec 4):** a grid item's
+    automatic minimum is its min-content, so the take row forced its
+    track to the full untruncated take-name width (390px: row 629px in
+    a 356px card, Delete clipped). Now `minmax(0, 1fr)` on the list,
+    `min-width: 0` + `flex-wrap: wrap` on the row, `flex: none` on its
+    buttons; the same guard on `.copy-options` and `.ad-card`.
+42. **Motion speed is labelled honestly (fix Dec 4):** 0.5× stretches
+    the text/zoom entrances but never changes the video length — a 15s
+    format stays 15s. The control is now "Motion speed" with the note
+    "Motion speed paces the text and zoom — it doesn't change the video
+    length." (Checked, not changed: making 0.5× slow the whole video
+    would break the format's fixed duration.)
+
 ## Regression gate
 
-- `node tests/regression.mjs` — 190 pure-logic checks (formats, templates,
+- `node tests/regression.mjs` — 198 pure-logic checks (formats, templates,
   prompt/aspect/voice-script helpers, validation, clock, keyframes,
   fitLines/wrapLines, voiceScriptKey, swipeDirection, isDragEndClick,
   per-template voice-script derivation — the placeholder's source — plus
@@ -162,8 +214,10 @@ untested live flow is unfinished work.
   keyframes for every speed × entrance, audio windows, export helpers,
   MP4/WebM mime pickers, zoom, undo/redo history, colour contrast +
   light-gradient shadow, layout-zone safe areas for all formats ×
-  layouts, new draft defaults).
-- `node tests/e2e.spec.mjs` — 122 headless-Chromium checks at 390px (full
+  layouts, new draft defaults; plus the fix round: prompt/style/preset
+  as draft fields, history serialize/restore, motion-speed keyframe
+  stretching).
+- `node tests/e2e.spec.mjs` — 144 headless-Chromium checks at 390px (full
   user flows incl. video export with audio, PNG sizes, AI fallbacks, swipe
   mouse + touch, subtext differentials, voice-script carry-over, 1280px
   outside-column drags, export-status clearing, voiceover-placeholder
@@ -171,13 +225,18 @@ untested live flow is unfinished work.
   zoom, undo/redo, animation controls, audio sliders, MP4 capability
   honesty + a real MP4 export (ftyp box), generation progress + retry,
   custom filename + copy image, export progress + toast, desktop
-  two-column layout at 1280px, focus-visible CSS.
+  two-column layout at 1280px, focus-visible CSS; plus the fix round:
+  reload restore (headline/prompt/style/format/note/undo + Continue +
+  Start fresh), undo atomicity via stubbed copy, preset carry +
+  exclusivity, voice-take row fit, motion-speed label + note, and
+  sticky measured by real scrolling on steps 2 and 3.
 - `node tests/smoke-live.mjs` — live production checks (homepage + assets
   200, API routes answer 405 on GET and 400 validation errors on empty
   bodies — no real model calls burned).
 - `node tests/live-probe.mjs` — headless-Chromium UI probe against
   production (needs `node tests/proxy-relay.mjs` running first for egress);
-  22 checks incl. desktop two-column layout at 1280px.
+  checks incl. reload restore live, motion-speed note live, and sticky
+  measured by real scrolling on steps 2 and 3 at 1280px.
 - Deploy note: `scripts/deploy-vercel.mjs` uploads files over 32KB with
   `upload_file` (by sha) instead of inlining them — the whole app is
   ~134KB and a single inlined `--arguments-json` trips the 128KB argv
