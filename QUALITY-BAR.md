@@ -204,6 +204,29 @@ untested live flow is unfinished work.
     length." (Checked, not changed: making 0.5× slow the whole video
     would break the format's fixed duration.)
 
+## Micro-fix round, Dec 4 (2 leftovers from the live re-verification)
+
+43. **Restored undo history starts at the last edit, not the seed (fix
+    Dec 4):** after a reload, Undo stepped back through the pre-reload
+    edits in order (e.g. headline → "COZY MORNINGS" first), not straight
+    to the "BIG SALE" seed. Root causes, both fixed: (a) the debounced
+    typing push in `draftChangedSoon()` never persisted — the save
+    happened before the 800ms timer fired, so the stored history lagged
+    one push behind the live one; the timer callback now calls
+    `saveState()` after the push. (b) `loadState()` now reconciles the
+    restored chain with the draft — if the stored present is not the
+    draft (reload inside the debounce window, or a crash between save
+    and push), the draft is pushed on top, so the first Undo is never
+    a jump past the last edit. `historyPush` is a no-op when the two
+    already match, so redo state after an undo is preserved.
+44. **Start fresh re-renders the step-1 highlight immediately (fix
+    Dec 4):** after "Start fresh" the step-1 format/preset highlight
+    shows Square at once — it used to keep "Video · 15s" lit until a
+    reload. Root cause: the step-1 highlight is rendered DOM, and
+    `gotoStep(1)` only syncs the step 2/3 editors, so nothing
+    re-rendered step 1 after the draft was blanked. `startFreshAd()`
+    now calls `renderStep1()`.
+
 ## Regression gate
 
 - `node tests/regression.mjs` — 198 pure-logic checks (formats, templates,
@@ -217,7 +240,7 @@ untested live flow is unfinished work.
   layouts, new draft defaults; plus the fix round: prompt/style/preset
   as draft fields, history serialize/restore, motion-speed keyframe
   stretching).
-- `node tests/e2e.spec.mjs` — 144 headless-Chromium checks at 390px (full
+- `node tests/e2e.spec.mjs` — 150 headless-Chromium checks at 390px (full
   user flows incl. video export with audio, PNG sizes, AI fallbacks, swipe
   mouse + touch, subtext differentials, voice-script carry-over, 1280px
   outside-column drags, export-status clearing, voiceover-placeholder
@@ -229,7 +252,10 @@ untested live flow is unfinished work.
   reload restore (headline/prompt/style/format/note/undo + Continue +
   Start fresh), undo atomicity via stubbed copy, preset carry +
   exclusivity, voice-take row fit, motion-speed label + note, and
-  sticky measured by real scrolling on steps 2 and 3.
+  sticky measured by real scrolling on steps 2 and 3; plus the micro-fix
+  round: undo history survives a reload in full (two edits → undo →
+  first edit → undo → seed) and Start fresh re-renders the step-1
+  highlight immediately (Square selected, Video cleared, no reload).
 - `node tests/smoke-live.mjs` — live production checks (homepage + assets
   200, API routes answer 405 on GET and 400 validation errors on empty
   bodies — no real model calls burned).

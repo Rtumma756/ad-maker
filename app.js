@@ -87,6 +87,15 @@
       const p = raw ? JSON.parse(raw) : null;
       hist = L.historyRestore(p && p.history, JSON.stringify(state.draft));
     } catch (e) { hist = L.historyNew(JSON.stringify(state.draft)); }
+    // The stored history can lag the draft by one debounced push (the
+    // typing timer fires after the last save, and a reload inside the
+    // 800ms window skips it entirely) — so if the restored present is
+    // not the draft, push the draft on top. Without this the first Undo
+    // after a reload jumps past the last pre-reload edit straight to the
+    // seed. historyPush is a no-op when the two already match, so redo
+    // state after an undo is preserved.
+    hist = L.historyPush(hist, JSON.stringify(state.draft));
+    saveState();
   }
   function saveState() {
     try { localStorage.setItem(LS_KEY, JSON.stringify({ ads: state.ads, draft: state.draft, imageHistory, history: L.historySerialize(hist) })); } catch (e) { /* ignore */ }
@@ -106,7 +115,11 @@
   function draftChangedSoon() {
     saveState();
     clearTimeout(draftSaveTimer);
-    draftSaveTimer = setTimeout(() => { hist = L.historyPush(hist, JSON.stringify(state.draft)); updateUndoRedo(); }, 800);
+    // The push MUST be persisted too: the old code only saved before the
+    // timer fired, so the stored history lagged one push behind the live
+    // one and a reload restored a chain whose present was the previous
+    // edit — the first Undo then skipped the last edit and hit the seed.
+    draftSaveTimer = setTimeout(() => { hist = L.historyPush(hist, JSON.stringify(state.draft)); saveState(); updateUndoRedo(); }, 800);
   }
   function updateDraftSaved() {
     const el = $('#draft-saved');
@@ -437,7 +450,10 @@
     state.editingId = null; state.draft = L.blankDesign(); voiceScriptKey = null;
     restoredDraft = false;
     hist = L.historyNew(JSON.stringify(state.draft)); updateUndoRedo();
-    saveState(); renderStartButton(); showView('builder'); gotoStep(1);
+    // Step 1's highlight is rendered DOM, not live state: gotoStep(1)
+    // only syncs the step 2/3 editors, so without this the old format
+    // ("Video · 15s") stayed lit until a reload re-rendered step 1.
+    saveState(); renderStartButton(); renderStep1(); showView('builder'); gotoStep(1);
   }
   $('#btn-start').addEventListener('click', () => {
     if (restoredDraft) {

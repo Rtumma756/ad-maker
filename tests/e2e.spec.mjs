@@ -750,6 +750,49 @@ try {
   await page.waitForTimeout(300);
   check('Start button is back to "Start a new ad" after a fresh start', (await page.locator('#btn-start').textContent()).includes('Start a new ad'));
 
+  // 18h. Undo history survives a reload in full: two headline edits,
+  // reload, Undo once must give the FIRST edit (not the seed), Undo
+  // again must give the seed. The old code only persisted the history
+  // up to the last debounced push, so the first Undo jumped straight
+  // to the seed, skipping the first edit.
+  await page.evaluate(() => localStorage.clear());
+  await page.goto(`http://127.0.0.1:${PORT}/`, { waitUntil: 'networkidle' });
+  await page.click('#btn-start');
+  await page.click('[data-goto="2"]');
+  await page.waitForTimeout(300);
+  await page.fill('#f-headline', 'COZY MORNINGS');
+  await page.waitForTimeout(1200); // debounced history push
+  await page.fill('#f-headline', 'SUMMER DEALS');
+  await page.waitForTimeout(1200);
+  await page.reload({ waitUntil: 'networkidle' });
+  await page.waitForTimeout(400);
+  await page.click('#btn-start');
+  await page.click('[data-goto="2"]');
+  await page.waitForTimeout(300);
+  check('headline survives reload', (await page.locator('#f-headline').inputValue()) === 'SUMMER DEALS');
+  await page.click('#btn-undo');
+  await page.waitForTimeout(300);
+  check('undo after reload steps back to the first edit, not the seed', (await page.locator('#f-headline').inputValue()) === 'COZY MORNINGS');
+  await page.click('#btn-undo');
+  await page.waitForTimeout(300);
+  check('second undo after reload reaches the seed', (await page.locator('#f-headline').inputValue()) === 'BIG SALE');
+
+  // 18i. Start fresh re-renders the step-1 highlight immediately: after
+  // picking a video preset, Start fresh must show Square selected on
+  // step 1 without a reload. The old code left "Video · 15s" lit until
+  // a reload re-rendered step 1 (gotoStep only syncs the step 2/3 editors).
+  await page.evaluate(() => localStorage.clear());
+  await page.goto(`http://127.0.0.1:${PORT}/`, { waitUntil: 'networkidle' });
+  await page.click('#btn-start');
+  await page.click('[data-format="video-15"]');
+  check('Video 15s is selected before Start fresh', await page.locator('[data-format="video-15"].selected').isVisible());
+  await page.reload({ waitUntil: 'networkidle' });
+  await page.waitForTimeout(400);
+  await page.click('#btn-start-fresh');
+  await page.waitForTimeout(300);
+  check('Start fresh shows Square selected on step 1 without a reload', await page.locator('[data-format="image-square"].selected').isVisible());
+  check('Start fresh clears the old Video selection on step 1', await page.locator('[data-format="video-15"].selected').count() === 0);
+
   // 18g. Sticky preview, measured for real: scroll 900px, the column must
   // sit at the 76px offset on steps 2 and 3 (the old suite only checked
   // the computed position, which passes even when sticky never engages).
