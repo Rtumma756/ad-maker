@@ -92,19 +92,89 @@ untested live flow is unfinished work.
     copy, never a stale template's line (the hardcoded Sale line used to sit
     under a launch ad).
 
+## Improvement round, Dec 4 (all 12 items + style tuning)
+
+22. **MP4 export alongside WebM:** "Download MP4" records a real MP4
+    (MediaRecorder `video/mp4`, ftyp box verified) where the browser
+    supports it — Safari and recent Chrome (HeadlessChrome 159 reports it
+    supported). Where it is not supported the button is hidden and a plain
+    note says so; a webm is never renamed to .mp4.
+23. **Desktop layout:** at ≥900px the app widens to 1120px; step 2 is a
+    two-column grid (preview left, sticky; controls right) and step 3 is a
+    two-column grid with the preview sticky. The 390px mobile layout is
+    unchanged and still verified.
+24. **Export progress:** video export shows a progress bar with % and
+    "About Ns left", plus "Keep this tab open" guidance; on success a
+    toast shows the filename and file size.
+25. **Preview zoom:** Fit / 50% / 75% / 100% on steps 2 and 3; Fit caps
+    height (62vh mobile, 72vh desktop) so tall formats stay above the fold.
+26. **Platform presets:** 7 named presets (Instagram post, Instagram
+    Story/Reel, TikTok, YouTube Shorts, LinkedIn landscape, Facebook ad,
+    Print poster) mapping to the six real formats — no new sizes.
+27. **Selected state:** format cards show a "✓ Selected" badge, template
+    cards a ✓, chips a ✓ prefix, swatches a ✓; all carry aria-pressed.
+28. **Video animation controls:** type (Rise/Fade/Zoom), speed (0.5×/1×/
+    1.5×/2×), text entrance (Early/Normal/Late); keyframes stay ordered
+    for every combination; Zoom doubles the Ken Burns zoom, Fade has no
+    motion, only Rise slides text up.
+29. **Audio mix:** voice + music volume sliders, voice start delay
+    (0–5s) and trim (skip 0–5s off the front), separate "Hear voice
+    alone" / "Hear music alone" previews; the attached take is marked ✓.
+30. **Image-generation feedback:** honest elapsed-time progress
+    ("Working… Ns"), a Retry button after failure, a last-5 image history
+    (tap to reuse, words untouched), and a plain-words failure message
+    that names the free-tier rate limit when it is one ("The model is busy
+    right now — try again in a minute. The free tier is busy — it usually
+    clears in a minute. Your words are unchanged…").
+31. **Undo/redo + draft recovery:** history of draft snapshots (cap 50),
+    Undo/Redo buttons + Ctrl/Cmd+Z (not inside text fields); the draft
+    persists in localStorage and a "Draft restored from your last session."
+    note shows until the user edits; undo resyncs the editor fields too
+    (a real bug caught by the e2e: the headline box kept undone text).
+32. **Accessibility:** visible `:focus-visible` outlines, muted text
+    #c3c7de (≥7:1 on the background), aria-pressed on every picker,
+    aria-labels on format cards, and a spoken description of the ad on
+    both preview canvases ("Ad preview, …: headline — sub. Button: …").
+33. **Export naming + sharing:** a File name field (custom name wins,
+    otherwise the headline slug); Share… uses the real Web Share API with
+    the file and only appears where the browser supports it; Copy image
+    uses the real Clipboard API for PNGs only. No fake share links.
+34. **Style tuning (Dec 4):** 6 styles (Photo, Illustration, Minimal,
+    Bold, Premium, Vibrant) with richer prompt lines (lighting,
+    composition, palette, depth, texture, mood); the Gemini image
+    endpoint has no separate negative-prompt field, so negatives stay
+    folded into positive phrasing. Template quality: safe-area padding
+    8%/7%, light-gradient text shadow (amber was 1.45:1 white-on-yellow
+    with no shadow), zones ordered and inside the safe area for all
+    6 formats × 3 layouts. User prompt capped at 400 chars in the
+    client prompt builder.
+35. **No MP4 faking, ever:** the MP4 path is only offered when
+    `MediaRecorder.isTypeSupported('video/mp4')` says yes; the suite
+    checks the downloaded file for an ftyp box.
+
 ## Regression gate
 
-- `node tests/regression.mjs` — 85 pure-logic checks (formats, templates,
+- `node tests/regression.mjs` — 190 pure-logic checks (formats, templates,
   prompt/aspect/voice-script helpers, validation, clock, keyframes,
   fitLines/wrapLines, voiceScriptKey, swipeDirection, isDragEndClick,
-  per-template voice-script derivation — the placeholder's source).
-- `node tests/e2e.spec.mjs` — 75 headless-Chromium checks at 390px (full
+  per-template voice-script derivation — the placeholder's source — plus
+  the Dec 4 round: platform presets, 6 tuned style prompts, animation
+  keyframes for every speed × entrance, audio windows, export helpers,
+  MP4/WebM mime pickers, zoom, undo/redo history, colour contrast +
+  light-gradient shadow, layout-zone safe areas for all formats ×
+  layouts, new draft defaults).
+- `node tests/e2e.spec.mjs` — 122 headless-Chromium checks at 390px (full
   user flows incl. video export with audio, PNG sizes, AI fallbacks, swipe
   mouse + touch, subtext differentials, voice-script carry-over, 1280px
   outside-column drags, export-status clearing, voiceover-placeholder
-  derivation).
+  derivation) plus the Dec 4 round: presets, selected-state checkmarks,
+  zoom, undo/redo, animation controls, audio sliders, MP4 capability
+  honesty + a real MP4 export (ftyp box), generation progress + retry,
+  custom filename + copy image, export progress + toast, desktop
+  two-column layout at 1280px, focus-visible CSS.
 - `node tests/smoke-live.mjs` — live production checks (homepage + assets
-  200, API routes answer 503 `not_configured` until keys are set).
+  200, API routes answer 405 on GET and 400 validation errors on empty
+  bodies — no real model calls burned).
 
 ## Phone-only items (never claimed verified)
 

@@ -14,6 +14,12 @@ const PORT = 8933;
 const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css' };
 
 const server = http.createServer((req, res) => {
+  // /api calls have no backend here — answer 404, but slowly, so the
+  // generation loading state is observable for a moment.
+  if (req.url.startsWith('/api/')) {
+    setTimeout(() => { res.writeHead(404); res.end(); }, 1200);
+    return;
+  }
   const p = path.join(DIR, req.url === '/' ? 'index.html' : decodeURIComponent(req.url.split('?')[0]));
   if (!p.startsWith(DIR) || !fs.existsSync(p) || fs.statSync(p).isDirectory()) { res.writeHead(404); return res.end(); }
   res.writeHead(200, { 'Content-Type': MIME[path.extname(p)] || 'application/octet-stream' });
@@ -210,7 +216,7 @@ try {
 
   // 4b. AI graceful fallback (no /api backend on the local server):
   // empty prompt asks for words; a real prompt fails cleanly and the editor keeps working.
-  check('4 AI style chips', (await page.locator('#style-row .chip').count()) === 4);
+  check('6 AI style chips', (await page.locator('#style-row .chip').count()) === 6);
   await page.click('#btn-gen-image');
   check('empty prompt asks for words', (await page.locator('#ai-image-status').textContent()).includes('Describe the picture first'));
   await page.fill('#f-prompt', 'a cozy coffee shop, latte art, warm morning light');
@@ -224,6 +230,7 @@ try {
 
   // 5. Step 3: video controls + audio section visible
   await page.click('[data-goto="3"]');
+  check('share/copy hidden before any export', await page.locator('#btn-share').isHidden() && await page.locator('#btn-copy-image').isHidden());
   check('video controls visible', await page.locator('#video-controls').isVisible());
   check('audio section visible', await page.locator('#audio-section').isVisible());
   check('export video button visible', await page.locator('#btn-export-video').isVisible());
@@ -315,6 +322,12 @@ try {
   // 8. Export video (15s real-time) with voiceover + music
   const dlPromise = page.waitForEvent('download', { timeout: 60000 });
   await page.click('#btn-export-video');
+  // Export progress (round Dec 4): bar + % + ETA while it records.
+  await page.waitForTimeout(3000);
+  check('export progress visible mid-export', await page.locator('#export-progress').isVisible());
+  const midPct = await page.locator('#export-pct').textContent();
+  check('export progress shows a %', /^\d+%$/.test(midPct) && midPct !== '0%' && midPct !== '100%', midPct);
+  check('export progress shows time left', (await page.locator('#export-eta').textContent()).includes('left'));
   const dl = await dlPromise;
   const vpath = '/tmp/admaker-test-video.webm';
   await dl.saveAs(vpath);
@@ -324,6 +337,8 @@ try {
   const vhead = fs.readFileSync(vpath).subarray(0, 4).toString('hex');
   check('video file is webm (EBML)', vhead === '1a45dfa3', vhead);
   check('export status reports saved', (await page.locator('#export-status').textContent()).includes('Saved video'));
+  check('export toast shows filename + size', (await page.locator('#export-toast').textContent()).includes('.webm') && (await page.locator('#export-toast').textContent()).match(/KB|MB/), await page.locator('#export-toast').textContent());
+  check('export progress hidden after export', await page.locator('#export-progress').isHidden());
   // 8b. Subtext is in the exported video, not just the preview (bug 1):
   // frame at 8s of 15s (sub fully faded in), sub band 0.74–0.85.
   const vframe = await webmFrameWhite(page, fs.readFileSync(vpath).toString('base64'), 8, 0.74, 0.85);
@@ -453,6 +468,162 @@ try {
   const phSale = await page.locator('#f-voice-script').getAttribute('placeholder');
   check('voiceover placeholder follows sale ad',
     phSale && phSale.includes('BIG SALE') && !phSale.includes('Something new'), phSale);
+
+  // 17. Improvement round (Dec 4).
+  // 17a. Platform presets pick the right format.
+  await page.click('.step-dot[data-step="1"]');
+  check('7 platform presets', (await page.locator('#preset-row .chip').count()) === 7);
+  await page.click('[data-preset="tiktok"]');
+  check('TikTok preset picks video-15', await page.locator('[data-format="video-15"].selected').isVisible());
+  await page.click('[data-preset="linkedin"]');
+  check('LinkedIn preset picks landscape', await page.locator('[data-format="image-landscape"].selected').isVisible());
+  await page.click('[data-preset="ig-post"]');
+  check('Instagram post preset picks square', await page.locator('[data-format="image-square"].selected').isVisible());
+  // 17b. Selected state is obvious: checkmark + aria-pressed.
+  const selAfter = await page.evaluate(() => {
+    const el = document.querySelector('[data-format="image-square"].selected');
+    return window.getComputedStyle(el, '::after').content;
+  });
+  check('selected format card shows a checkmark', selAfter.includes('Selected'), selAfter);
+  check('selected format card has aria-pressed', (await page.locator('[data-format="image-square"].selected').getAttribute('aria-pressed')) === 'true');
+  check('selected template card has aria-pressed', (await page.locator('[data-template="sale"].selected').getAttribute('aria-pressed')) === 'true');
+
+  // 17c. Preview zoom: 50% shrinks the canvas, Fit restores it.
+  await page.click('[data-goto="2"]');
+  await page.waitForTimeout(300);
+  await page.click('#zoom-row-2 [data-zoom="50"]');
+  check('zoom 50% applies the class', await page.evaluate(() => document.querySelector('#preview-wrap-2').classList.contains('zoom-50')));
+  const zoom50 = await page.evaluate(() => {
+    const w = document.querySelector('#preview-wrap-2').getBoundingClientRect().width;
+    const c = document.querySelector('#preview-canvas').getBoundingClientRect().width;
+    return Math.round((c / w) * 100);
+  });
+  check('zoom 50% canvas is about half the column', zoom50 >= 45 && zoom50 <= 55, zoom50 + '%');
+  await page.click('#zoom-row-2 [data-zoom="fit"]');
+  check('zoom Fit restores the class', await page.evaluate(() => document.querySelector('#preview-wrap-2').classList.contains('zoom-fit')));
+
+  // 17d. Undo / redo restores the headline (and the field follows).
+  await page.fill('#f-headline', 'Undo Test');
+  await page.waitForTimeout(1200); // debounced history push
+  check('draft-saved note shows', (await page.locator('#draft-saved').textContent()).includes('Draft saved'));
+  await page.click('#btn-undo');
+  await page.waitForTimeout(300);
+  check('undo restores the previous headline', (await page.locator('#f-headline').inputValue()) === 'BIG SALE');
+  await page.click('#btn-redo');
+  await page.waitForTimeout(300);
+  check('redo restores the edited headline', (await page.locator('#f-headline').inputValue()) === 'Undo Test');
+  // Canvas aria-label describes the ad for screen readers.
+  check('preview canvas has a spoken description',
+    (await page.locator('#preview-canvas').getAttribute('aria-label') || '').includes('Undo Test'));
+
+  // 17e. Animation controls appear for video, and selections stick.
+  await page.click('.step-dot[data-step="1"]');
+  await page.click('[data-format="video-15"]');
+  await page.click('[data-goto="2"]');
+  await page.waitForTimeout(300);
+  check('animation controls visible for video', await page.locator('#anim-group').isVisible());
+  await page.click('#anim-type-row [data-anim="zoom"]');
+  check('zoom animation selected', await page.locator('#anim-type-row [data-anim="zoom"].selected').isVisible());
+  await page.click('#anim-speed-row [data-speed="2"]');
+  check('2x speed selected', await page.locator('#anim-speed-row [data-speed="2"].selected').isVisible());
+  await page.click('#anim-entrance-row [data-entrance="early"]');
+  check('early entrance selected', await page.locator('#anim-entrance-row [data-entrance="early"].selected').isVisible());
+
+  // 17f. Audio mix sliders + MP4 honesty (Chromium has no MP4 recording).
+  await page.click('[data-goto="3"]');
+  await page.waitForTimeout(300);
+  await page.evaluate(() => {
+    const set = (sel, v) => { const el = document.querySelector(sel); el.value = v; el.dispatchEvent(new Event('input', { bubbles: true })); };
+    set('#f-voice-vol', 50);
+    set('#f-voice-offset', 2);
+  });
+  check('voice volume label follows the slider', (await page.locator('#voice-vol-label').textContent()) === '50%');
+  check('voice offset label follows the slider', (await page.locator('#voice-offset-label').textContent()) === '2s');
+  // MP4 honesty: the button shows exactly where the browser can record it.
+  const mp4Here = await page.evaluate(() => { try { return MediaRecorder.isTypeSupported('video/mp4'); } catch (e) { return false; } });
+  check('MP4 button matches browser capability',
+    mp4Here ? await page.locator('#btn-export-mp4').isVisible() : await page.locator('#btn-export-mp4').isHidden(),
+    'isTypeSupported(video/mp4) = ' + mp4Here);
+  if (!mp4Here) {
+    check('MP4 note explains honestly where it is not available', (await page.locator('#mp4-note').textContent()).includes('Safari'));
+  }
+
+  // 17g. Image generation feedback: loading state, then retry + kept copy.
+  await page.click('.step-dot[data-step="2"]');
+  await page.fill('#f-prompt', 'a cozy coffee shop, latte art, warm morning light');
+  await page.click('#btn-gen-image');
+  await page.waitForTimeout(400);
+  check('generation progress shows while working', await page.locator('#ai-image-progress').isVisible());
+  check('generation elapsed ticks', /Working… \d+s/.test(await page.locator('#ai-image-elapsed').textContent()), await page.locator('#ai-image-elapsed').textContent());
+  await page.waitForTimeout(2500);
+  check('retry button appears after a failed generation', await page.locator('#btn-retry-image').isVisible());
+  check('failure message keeps the copy', (await page.locator('#ai-image-status').textContent()).includes('Your words are unchanged'));
+  check('image history hidden with no successful generation', await page.locator('#image-history').isHidden());
+
+  // 17h. Custom filename + copy image after a PNG export.
+  await page.click('.step-dot[data-step="1"]');
+  await page.click('[data-format="image-square"]');
+  await page.click('[data-template="sale"]');
+  await page.click('[data-goto="2"]');
+  await page.click('[data-goto="3"]');
+  await page.fill('#f-filename', 'my-launch-ad');
+  const dl5 = page.waitForEvent('download', { timeout: 20000 });
+  await page.click('#btn-export-png');
+  const d5 = await dl5;
+  check('custom filename used for the PNG', d5.suggestedFilename().startsWith('my-launch-ad-image-square-'), d5.suggestedFilename());
+  await d5.saveAs('/tmp/admaker-test-custom.png');
+  check('PNG toast shows the custom filename', (await page.locator('#export-toast').textContent()).includes('my-launch-ad'));
+  check('copy-image button appears after a PNG export', await page.locator('#btn-copy-image').isVisible());
+
+  // 17j. Real MP4 export where the browser supports it (this Chromium
+  // does): the file must be a genuine MP4 (ftyp box), never a renamed webm.
+  await page.click('.step-dot[data-step="1"]');
+  await page.click('[data-format="video-15"]');
+  await page.click('[data-goto="2"]');
+  await page.click('[data-goto="3"]');
+  await page.waitForTimeout(300);
+  const mp4Here2 = await page.evaluate(() => { try { return MediaRecorder.isTypeSupported('video/mp4'); } catch (e) { return false; } });
+  if (mp4Here2) {
+    check('MP4 button visible where supported', await page.locator('#btn-export-mp4').isVisible());
+    const dl6 = page.waitForEvent('download', { timeout: 60000 });
+    await page.click('#btn-export-mp4');
+    const d6 = await dl6;
+    const mpath = '/tmp/admaker-test-video.mp4';
+    await d6.saveAs(mpath);
+    const mbuf = fs.readFileSync(mpath);
+    check('MP4 downloads as .mp4', d6.suggestedFilename().endsWith('.mp4'), d6.suggestedFilename());
+    check('MP4 file is non-empty', mbuf.length > 10000, `${mbuf.length} bytes`);
+    check('MP4 file has an ftyp box (real MP4, not renamed webm)',
+      mbuf.length > 8 && mbuf.toString('ascii', 4, 8) === 'ftyp', mbuf.subarray(0, 12).toString('hex'));
+    check('MP4 toast shows the filename', (await page.locator('#export-toast').textContent()).includes('.mp4'));
+  } else {
+    check('MP4 button hidden where unsupported', await page.locator('#btn-export-mp4').isHidden());
+  }
+
+  // 17i. Desktop two-column layout at 1280px: preview left + sticky, no overflow.
+  const desk = await browser.newPage({ viewport: { width: 1280, height: 844 } });
+  await desk.goto(`http://127.0.0.1:${PORT}/`, { waitUntil: 'networkidle' });
+  await desk.click('#btn-start');
+  await desk.click('[data-goto="2"]');
+  await desk.waitForTimeout(300);
+  const editorGrid = await desk.evaluate(() => {
+    const el = document.querySelector('#step-2 .editor');
+    const cs = window.getComputedStyle(el);
+    return { display: cs.display, cols: cs.gridTemplateColumns.split(' ').length };
+  });
+  check('desktop editor is a two-column grid', editorGrid.display === 'grid' && editorGrid.cols === 2, JSON.stringify(editorGrid));
+  check('desktop preview column is sticky', await desk.evaluate(() => window.getComputedStyle(document.querySelector('#step-2 .preview-col')).position) === 'sticky');
+  check('no horizontal overflow at 1280px', await desk.evaluate(() => document.documentElement.scrollWidth === 1280));
+  await desk.click('[data-goto="3"]');
+  await desk.waitForTimeout(300);
+  check('desktop step 3 is a two-column grid', await desk.evaluate(() => window.getComputedStyle(document.querySelector('#step-3.active')).display) === 'grid');
+  await desk.click('.step-dot[data-step="1"]');
+  await desk.waitForTimeout(300);
+  check('desktop format grid is 3 across', await desk.evaluate(() => window.getComputedStyle(document.querySelector('#format-grid')).gridTemplateColumns.split(' ').length) === 3);
+  const cssText = await desk.evaluate(() => fetch('/styles.css').then((r) => r.text()));
+  check('CSS has visible focus styles', cssText.includes(':focus-visible'));
+  check('CSS has the desktop breakpoint', cssText.includes('@media (min-width: 900px)'));
+  await desk.close();
 } catch (e) {
   console.log('  FAIL e2e threw: ' + (e && e.message));
   failures++;

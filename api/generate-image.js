@@ -9,11 +9,18 @@ const { guard, readJson, sendError } = require('./_lib');
 
 const MODEL = 'gemini-2.5-flash-image';
 const ASPECTS = new Set(['1:1', '9:16', '16:9', '4:5', '3:4', '4:3']);
+// Keep in sync with lib.js IMAGE_STYLES — the client mirrors these lines
+// so the user sees the same prompt the server sends. Tuned Dec 4: richer
+// style descriptors (lighting, composition, palette, depth, texture, mood).
+// The Gemini image endpoint has no separate negative-prompt field, so
+// negatives are folded into positive phrasing in the full prompt below.
 const STYLE_LINES = {
-  photo: 'Photorealistic photograph, natural light, sharp detail.',
-  illustration: 'Flat modern illustration, clean shapes, bold colours.',
-  minimal: 'Minimal composition, lots of empty space, soft tones, one subject.',
-  bold: 'Bold high-contrast advertising shot, vivid colour, dramatic light.',
+  photo: 'Photorealistic advertising photograph, shot on a 50mm lens, soft directional daylight, shallow depth of field, true-to-life colour, crisp detail, clean professional composition with one clear subject.',
+  illustration: 'Flat modern vector illustration, clean geometric shapes, generous negative space, harmonious limited colour palette, subtle grain texture, polished editorial advertising style.',
+  minimal: 'Minimal premium composition, one hero subject, vast calm negative space, soft muted tones with one warm accent, gentle diffused light, quiet confident mood, high-end brand-campaign feel.',
+  bold: 'Bold high-energy advertising shot, vivid saturated colour, dramatic directional light with strong shadows, dynamic angle, punchy contrast, crisp edges, made to stop the scroll.',
+  premium: 'Luxury editorial photograph, rich warm tones, elegant materials, marble, silk and soft gold accents, soft window light, refined balanced composition, understated premium mood.',
+  vibrant: 'Vibrant social-media photograph, saturated candy colours, playful energy, golden-hour glow, lively composition, fresh and fun, made for the feed.',
 };
 
 module.exports = async (req, res) => {

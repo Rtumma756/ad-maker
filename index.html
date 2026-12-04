@@ -56,6 +56,9 @@
     <!-- STEP 1 -->
     <section id="step-1" class="step-pane active scene-s1">
       <h2>What are you making?</h2>
+      <h3>Start from a platform</h3>
+      <div id="preset-row" class="chips preset-row"></div>
+      <p class="muted small">A preset just picks the right size for that platform.</p>
       <div id="format-grid" class="format-grid"></div>
       <h3>Pick a template</h3>
       <div id="template-grid" class="template-grid"></div>
@@ -68,10 +71,21 @@
     <!-- STEP 2 -->
     <section id="step-2" class="step-pane scene-s2">
       <h2>Design it</h2>
+      <div class="edit-tools">
+        <button id="btn-undo" class="ghost-btn small" type="button" aria-label="Undo last change">↩ Undo</button>
+        <button id="btn-redo" class="ghost-btn small" type="button" aria-label="Redo">↪ Redo</button>
+        <span id="draft-saved" class="muted small" role="status"></span>
+      </div>
       <div class="editor">
-        <div class="preview-wrap">
-          <canvas id="preview-canvas" width="540" height="540" aria-label="Live ad preview"></canvas>
-          <p class="muted small" id="preview-size-label">1080 × 1080 · Square</p>
+        <div class="preview-col">
+          <div class="zoom-row" role="group" aria-label="Preview size">
+            <span class="field-label">Preview</span>
+            <div id="zoom-row-2" class="chips zoom-chips"></div>
+          </div>
+          <div class="preview-wrap zoom-fit" id="preview-wrap-2">
+            <canvas id="preview-canvas" width="540" height="540" role="img" aria-label="Live ad preview"></canvas>
+            <p class="muted small" id="preview-size-label">1080 × 1080 · Square</p>
+          </div>
         </div>
         <div class="fields">
           <div class="ai-panel">
@@ -81,8 +95,18 @@
             <div class="ai-row">
               <button id="btn-gen-image" class="primary-btn" type="button">✨ Generate image</button>
               <button id="btn-regen-image" class="ghost-btn" type="button" hidden>↻ Regenerate</button>
+              <button id="btn-retry-image" class="ghost-btn" type="button" hidden>↻ Try again</button>
+            </div>
+            <div id="ai-image-progress" class="gen-progress" hidden>
+              <div class="progress"><div id="ai-image-bar" class="progress-fill"></div></div>
+              <span id="ai-image-elapsed" class="muted small">Working… 0s</span>
             </div>
             <p id="ai-image-status" class="muted small" role="status"></p>
+            <div id="image-history" class="image-history" hidden>
+              <span class="field-label">Your generated images</span>
+              <div id="image-history-row" class="history-row"></div>
+              <p class="muted small">Tap one to use it again — your words stay as they are.</p>
+            </div>
           </div>
           <div class="ai-row">
             <button id="btn-ai-copy" class="ghost-btn" type="button">✨ Suggest copy with AI</button>
@@ -122,6 +146,18 @@
             <span class="field-label">Layout</span>
             <div id="layout-row" class="chips"></div>
           </div>
+          <div class="field-group" id="anim-group" hidden>
+            <span class="field-label">Video motion</span>
+            <div id="anim-type-row" class="chips"></div>
+            <div class="anim-sub">
+              <label>Speed
+                <div id="anim-speed-row" class="chips"></div>
+              </label>
+              <label>Text entrance
+                <div id="anim-entrance-row" class="chips"></div>
+              </label>
+            </div>
+          </div>
           <p id="design-problems" class="problems" role="alert"></p>
         </div>
       </div>
@@ -134,9 +170,15 @@
     <!-- STEP 3 -->
     <section id="step-3" class="step-pane scene-s3">
       <h2>Preview &amp; export</h2>
-      <div class="preview-wrap big">
-        <canvas id="final-canvas" width="540" height="540" aria-label="Final ad preview"></canvas>
-        <p class="muted small" id="final-size-label">1080 × 1080 · Square</p>
+      <div class="preview-col">
+        <div class="zoom-row" role="group" aria-label="Preview size">
+          <span class="field-label">Preview</span>
+          <div id="zoom-row-3" class="chips zoom-chips"></div>
+        </div>
+        <div class="preview-wrap big zoom-fit" id="preview-wrap-3">
+          <canvas id="final-canvas" width="540" height="540" role="img" aria-label="Final ad preview"></canvas>
+          <p class="muted small" id="final-size-label">1080 × 1080 · Square</p>
+        </div>
       </div>
       <div id="video-controls" class="video-controls" hidden>
         <button id="btn-play" class="primary-btn" type="button">▶ Play preview</button>
@@ -163,14 +205,54 @@
         <p id="record-error" class="problems" role="alert"></p>
         <p class="muted small">One tap = one take. Tap again to stop. Max 2:00. iPhone: tap, speak, tap to stop.</p>
         <div id="takes-list" class="takes-list"></div>
+        <div class="audio-mix">
+          <span class="field-label">Sound mix</span>
+          <label class="slider-row">Voice volume
+            <input id="f-voice-vol" type="range" min="0" max="100" value="100" step="5" aria-label="Voice volume">
+            <span id="voice-vol-label" class="muted small">100%</span>
+          </label>
+          <label class="slider-row">Music volume
+            <input id="f-music-vol" type="range" min="0" max="100" value="50" step="5" aria-label="Music volume">
+            <span id="music-vol-label" class="muted small">50%</span>
+          </label>
+          <label class="slider-row">Voice starts after
+            <input id="f-voice-offset" type="range" min="0" max="5" value="0" step="0.5" aria-label="Voiceover start delay in seconds">
+            <span id="voice-offset-label" class="muted small">0s</span>
+          </label>
+          <label class="slider-row">Skip first
+            <input id="f-voice-trim" type="range" min="0" max="5" value="0" step="0.5" aria-label="Skip seconds from the start of the voiceover">
+            <span id="voice-trim-label" class="muted small">0s</span>
+          </label>
+          <div class="ai-row">
+            <button id="btn-preview-voice" class="ghost-btn" type="button">▶ Hear voice alone</button>
+            <button id="btn-preview-music" class="ghost-btn" type="button">▶ Hear music alone</button>
+          </div>
+          <p id="audio-note" class="muted small">The attached take is marked ✓ in the list above.</p>
+        </div>
         <label class="check-row"><input id="f-music" type="checkbox"> Add a music bed (built-in, no download)</label>
       </div>
 
       <div class="export-row">
+        <label class="filename-field">File name
+          <input id="f-filename" type="text" maxlength="60" placeholder="my-ad" aria-label="Export file name">
+        </label>
         <button id="btn-export-png" class="primary-btn" type="button">⬇ Download PNG</button>
         <button id="btn-export-video" class="primary-btn" type="button" hidden>⬇ Export video (.webm)</button>
+        <button id="btn-export-mp4" class="primary-btn" type="button" hidden>⬇ Download MP4</button>
+      </div>
+      <p id="mp4-note" class="muted small" hidden></p>
+      <div id="export-progress" class="export-progress" hidden>
+        <div class="progress"><div id="export-bar" class="progress-fill"></div></div>
+        <span id="export-pct" class="muted small">0%</span>
+        <span id="export-eta" class="muted small"></span>
+        <p class="muted small">Keep this tab open while it records — closing it stops the export.</p>
       </div>
       <p id="export-status" class="muted small" role="status"></p>
+      <div class="export-actions">
+        <button id="btn-share" class="ghost-btn" type="button" hidden>↗ Share…</button>
+        <button id="btn-copy-image" class="ghost-btn" type="button" hidden>⧉ Copy image</button>
+      </div>
+      <div id="export-toast" class="toast" role="status" hidden></div>
       <div class="nav-row">
         <button class="ghost-btn" type="button" data-goto="2">← Design</button>
         <button id="btn-save-ad" class="primary-btn" type="button">Save to My ads</button>

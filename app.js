@@ -61,16 +61,69 @@
   let imageCache = new Map(); // imageKey -> HTMLImageElement
   let audioCache = new Map(); // takeId -> { blob, url, duration, name }
   let takes = []; // voiceover takes: { id, duration, name, createdAt }
+  let imageHistory = []; // AI-generated images: { key, prompt, style, createdAt, thumb }
+  let restoredDraft = false; // a draft was waiting from a previous session
+  let lastExport = null; // { blob, filename, kind } for Share / Copy image
+  let zoomLevel = 'fit'; // shared preview zoom for steps 2 + 3
+  let hist = L.historyNew(JSON.stringify(L.blankDesign()));
 
   function loadState() {
     try {
       const raw = localStorage.getItem(LS_KEY);
-      if (raw) { const p = JSON.parse(raw); state.ads = p.ads || []; state.draft = p.draft || null; }
+      if (raw) {
+        const p = JSON.parse(raw);
+        state.ads = p.ads || []; state.draft = p.draft || null;
+        imageHistory = (p.imageHistory || []).slice(0, 5);
+        restoredDraft = !!p.draft && JSON.stringify(p.draft) !== JSON.stringify(L.blankDesign());
+      }
     } catch (e) { /* storage unavailable — run in memory */ }
     if (!state.draft) state.draft = L.blankDesign();
+    // Backfill new draft fields for drafts saved before this round.
+    state.draft = { ...L.blankDesign(), ...state.draft };
+    hist = L.historyNew(JSON.stringify(state.draft));
   }
   function saveState() {
-    try { localStorage.setItem(LS_KEY, JSON.stringify({ ads: state.ads, draft: state.draft })); } catch (e) { /* ignore */ }
+    try { localStorage.setItem(LS_KEY, JSON.stringify({ ads: state.ads, draft: state.draft, imageHistory })); } catch (e) { /* ignore */ }
+    updateDraftSaved();
+  }
+  // Draft changed by a discrete action: record it for undo/redo, persist,
+  // and stamp the "draft saved" note.
+  function draftChanged() {
+    restoredDraft = false; // the user is editing now — the restored note has served its purpose
+    hist = L.historyPush(hist, JSON.stringify(state.draft));
+    saveState();
+    updateUndoRedo();
+  }
+  let draftSaveTimer = null;
+  // Text input: push one history entry after the user pauses typing.
+  function draftChangedSoon() {
+    saveState();
+    clearTimeout(draftSaveTimer);
+    draftSaveTimer = setTimeout(() => { hist = L.historyPush(hist, JSON.stringify(state.draft)); updateUndoRedo(); }, 800);
+  }
+  function updateDraftSaved() {
+    const el = $('#draft-saved');
+    if (!el) return;
+    // The restored note stays until the user edits — background saves
+    // (ads list, filename) must not overwrite it.
+    if (restoredDraft) { el.textContent = 'Draft restored from your last session.'; return; }
+    el.textContent = 'Draft saved · ' + new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  }
+  function updateUndoRedo() {
+    const u = $('#btn-undo'), r = $('#btn-redo');
+    if (u) u.disabled = !hist.past.length;
+    if (r) r.disabled = !hist.future.length;
+  }
+  function applyHistory(next) {
+    hist = next;
+    state.draft = JSON.parse(hist.present);
+    saveState(); updateUndoRedo();
+    renderStep1(); renderPickers(); renderPreview();
+    // The text fields must show the restored draft too — without this the
+    // headline box kept the undone text while the draft had reverted.
+    if (state.step === 2) syncEditor();
+    if (state.step === 3) syncFinal();
+    clearExportStatus();
   }
   function seedAds() {
     const mk = (format, template, brand) => {
@@ -119,7 +172,17 @@
     const font = L.getFont(design.font);
     const zones = L.layoutZones(design.format, design.layout);
     const video = f.kind === 'video';
-    const kb = video ? L.kenBurnsAt(progress) : { scale: 1, dx: 0, dy: 0 };
+    const animType = design.animType || 'rise';
+    const kb = video ? L.kenBurnsAt(progress, animType) : { scale: 1, dx: 0, dy: 0 };
+    // Light gradients (amber worst of all) need a soft shadow or white text
+    // washes out — the shadow is computed from the gradient, not guessed.
+    const shadow = L.textShadowFor(design, !!imgEl);
+    const applyShadow = (ctx2) => {
+      if (!shadow) return;
+      ctx2.shadowColor = shadow.color;
+      ctx2.shadowBlur = Math.round(H * shadow.blur);
+      ctx2.shadowOffsetY = Math.round(H * 0.004);
+    };
 
     // background
     ctx.save();
@@ -139,15 +202,15 @@
     }
     ctx.restore();
 
-    const kf = video ? L.videoKeyframes(f.seconds) : null;
+    const kf = video ? L.videoKeyframes(f.seconds, { speed: design.animSpeed || 1, entrance: design.animEntrance || 'normal' }) : null;
     const a = (from, to) => { // element opacity from animation progress
       if (!video) return 1;
       if (progress <= from) return 0;
       if (progress >= to) return 1;
       return L.easeOutCubic((progress - from) / (to - from));
     };
-    const slide = (from, to) => { // upward slide offset (px) while fading in
-      if (!video) return 0;
+    const slide = (from, to) => { // upward slide offset (px) while fading in — 'rise' only
+      if (!video || !L.animSlides(animType)) return 0;
       const p = a(from, to);
       return (1 - p) * H * 0.04;
     };
@@ -160,6 +223,7 @@
     ctx.globalAlpha = 0.95;
     ctx.fillStyle = design.textColor;
     ctx.font = `700 ${Math.round(H * 0.028)}px ${font.family}`;
+    applyShadow(ctx);
     ctx.fillText(String(design.brand || '').toUpperCase(), zones.brand.x * W, zones.brand.y * H + H * 0.028);
     ctx.restore();
 
@@ -170,6 +234,7 @@
     ctx.globalAlpha = a(kf ? kf.headlineIn : 0, kf ? kf.headlineDone : 1);
     ctx.fillStyle = design.textColor;
     ctx.font = `${font.weight} ${h.size}px ${font.family}`;
+    applyShadow(ctx);
     const hBaseY = zones.headline.y * H + h.size;
     const hStartY = hBaseY + slide(kf ? kf.headlineIn : 0, kf ? kf.headlineDone : 1);
     h.lines.forEach((ln, i) => ctx.fillText(ln, zones.headline.x * W, hStartY + i * h.size * 1.12));
@@ -192,6 +257,7 @@
     ctx.globalAlpha = a(kf ? kf.subIn : 0, kf ? kf.subDone : 1);
     ctx.fillStyle = design.textColor;
     ctx.font = `500 ${s.size}px ${font.family}`;
+    applyShadow(ctx);
     const sDrawY = sStartY + slide(kf ? kf.subIn : 0, kf ? kf.subDone : 1);
     s.lines.forEach((ln, i) => ctx.fillText(ln, zones.sub.x * W, sDrawY + i * s.size * 1.3));
     ctx.restore();
@@ -342,15 +408,28 @@
   $$('[data-goto]').forEach((b) => b.addEventListener('click', () => gotoStep(+b.dataset.goto)));
   $$('[data-nav="home"]').forEach((b) => b.addEventListener('click', () => showView('home')));
   $('#btn-my-ads').addEventListener('click', () => showView('home'));
-  $('#btn-start').addEventListener('click', () => { state.editingId = null; state.draft = L.blankDesign(); voiceScriptKey = null; saveState(); showView('builder'); gotoStep(1); });
+  $('#btn-start').addEventListener('click', () => {
+    state.editingId = null; state.draft = L.blankDesign(); voiceScriptKey = null;
+    restoredDraft = false;
+    hist = L.historyNew(JSON.stringify(state.draft)); updateUndoRedo();
+    saveState(); showView('builder'); gotoStep(1);
+  });
 
   /* ---------------- step 1: format + template ---------------- */
   function renderStep1() {
     const d = state.draft;
+    // Platform presets are shortcuts to the six real formats.
+    $('#preset-row').innerHTML = L.PLATFORM_PRESETS.map((p) =>
+      `<button type="button" class="chip ${d.format === p.format ? 'selected' : ''}" data-preset="${p.id}" aria-pressed="${d.format === p.format}" title="${p.note}">${p.name}</button>`).join('');
+    $$('#preset-row .chip').forEach((b) => b.addEventListener('click', () => {
+      const p = L.getPlatformPreset(b.dataset.preset);
+      if (!p) return;
+      state.draft.format = p.format; draftChanged(); renderStep1(); clearExportStatus();
+    }));
     $('#format-grid').innerHTML = L.FORMATS.map((f) => {
       const portrait = f.h >= f.w;
       const shapeW = portrait ? 34 : 64, shapeH = portrait ? 54 : 30;
-      return `<button type="button" class="format-card ${d.format === f.id ? 'selected' : ''}" data-format="${f.id}">
+      return `<button type="button" class="format-card ${d.format === f.id ? 'selected' : ''}" data-format="${f.id}" aria-pressed="${d.format === f.id}" aria-label="${f.label}, ${f.w} by ${f.h}${f.seconds ? ', ' + f.seconds + ' seconds video' : ''}">
         <span class="f-shape" style="width:${shapeW}px;height:${shapeH}px"></span>
         <span class="f-name">${f.label}</span>
         <span class="f-size">${f.w} × ${f.h}${f.seconds ? ' · ' + f.seconds + 's' : ''}</span>
@@ -358,14 +437,46 @@
     }).join('');
     $('#template-grid').innerHTML = L.TEMPLATES.map((t) => {
       const g = L.getGradient(t.gradient);
-      return `<button type="button" class="template-card ${d.template === t.id ? 'selected' : ''}" data-template="${t.id}" style="background:${g.css}">${t.name}</button>`;
+      return `<button type="button" class="template-card ${d.template === t.id ? 'selected' : ''}" data-template="${t.id}" aria-pressed="${d.template === t.id}" aria-label="Template ${t.name}" style="background:${g.css}">${t.name}</button>`;
     }).join('');
     $$('#format-grid .format-card').forEach((b) => b.addEventListener('click', () => {
-      state.draft.format = b.dataset.format; saveState(); renderStep1(); clearExportStatus();
+      state.draft.format = b.dataset.format; draftChanged(); renderStep1(); clearExportStatus();
     }));
     $$('#template-grid .template-card').forEach((b) => b.addEventListener('click', () => {
-      state.draft = L.applyTemplate(state.draft, b.dataset.template); saveState(); renderStep1(); clearExportStatus();
+      state.draft = L.applyTemplate(state.draft, b.dataset.template); draftChanged(); renderStep1(); clearExportStatus();
     }));
+  }
+
+  /* ---------------- undo / redo + preview zoom ---------------- */
+  $('#btn-undo').addEventListener('click', () => { applyHistory(L.historyUndo(hist)); });
+  $('#btn-redo').addEventListener('click', () => { applyHistory(L.historyRedo(hist)); });
+  document.addEventListener('keydown', (e) => {
+    if (!(e.ctrlKey || e.metaKey) || e.key.toLowerCase() !== 'z') return;
+    if (isFormControl(e.target)) return; // native undo inside text fields
+    e.preventDefault();
+    applyHistory(e.shiftKey ? L.historyRedo(hist) : L.historyUndo(hist));
+  });
+  function renderZoomChips() {
+    for (const rowId of ['#zoom-row-2', '#zoom-row-3']) {
+      const row = $(rowId);
+      if (!row) continue;
+      row.innerHTML = L.ZOOM_LEVELS.map((z) =>
+        `<button type="button" class="chip ${zoomLevel === z.id ? 'selected' : ''}" data-zoom="${z.id}" aria-pressed="${zoomLevel === z.id}">${z.name}</button>`).join('');
+      $$('.chip', row).forEach((b) => b.addEventListener('click', () => { setZoom(b.dataset.zoom); }));
+    }
+    applyZoom();
+  }
+  function setZoom(z) {
+    zoomLevel = L.getZoom(z).id;
+    renderZoomChips();
+  }
+  function applyZoom() {
+    for (const wrapId of ['#preview-wrap-2', '#preview-wrap-3']) {
+      const w = $(wrapId);
+      if (!w) continue;
+      w.classList.remove('zoom-fit', 'zoom-50', 'zoom-75', 'zoom-100');
+      w.classList.add('zoom-' + zoomLevel);
+    }
   }
 
   /* ---------------- step 2: editor ---------------- */
@@ -373,25 +484,41 @@
   function renderPickers() {
     const d = state.draft;
     $('#bg-swatches').innerHTML = L.GRADIENTS.map((g) =>
-      `<button type="button" class="swatch ${d.gradient === g.id && !d.imageKey ? 'selected' : ''}" data-gradient="${g.id}" style="background:${g.css}" aria-label="Background ${g.name}"></button>`).join('')
-      + `<button type="button" class="swatch ${d.imageKey ? 'selected' : ''}" data-bg="photo" aria-label="Use uploaded photo" style="background:repeating-linear-gradient(45deg,#888 0 6px,#555 6px 12px)">📷</button>`;
+      `<button type="button" class="swatch ${d.gradient === g.id && !d.imageKey ? 'selected' : ''}" data-gradient="${g.id}" style="background:${g.css}" aria-label="Background ${g.name}" aria-pressed="${d.gradient === g.id && !d.imageKey}"></button>`).join('')
+      + `<button type="button" class="swatch ${d.imageKey ? 'selected' : ''}" data-bg="photo" aria-label="Use uploaded photo" aria-pressed="${!!d.imageKey}" style="background:repeating-linear-gradient(45deg,#888 0 6px,#555 6px 12px)">📷</button>`;
     $('#pattern-row').innerHTML = L.PATTERNS.map((p) =>
-      `<button type="button" class="chip ${d.pattern === p.id ? 'selected' : ''}" data-pattern="${p.id}">${p.name}</button>`).join('');
+      `<button type="button" class="chip ${d.pattern === p.id ? 'selected' : ''}" data-pattern="${p.id}" aria-pressed="${d.pattern === p.id}">${p.name}</button>`).join('');
     $('#text-colors').innerHTML = TEXT_COLORS.map((c) =>
-      `<button type="button" class="swatch text-swatch ${d.textColor === c ? 'selected' : ''}" data-textcolor="${c}" style="background:${c}" aria-label="Text colour ${c}"></button>`).join('');
+      `<button type="button" class="swatch text-swatch ${d.textColor === c ? 'selected' : ''}" data-textcolor="${c}" style="background:${c}" aria-label="Text colour ${c}" aria-pressed="${d.textColor === c}"></button>`).join('');
     $('#font-row').innerHTML = L.FONTS.map((f) =>
-      `<button type="button" class="chip ${d.font === f.id ? 'selected' : ''}" data-font="${f.id}">${f.name}</button>`).join('');
+      `<button type="button" class="chip ${d.font === f.id ? 'selected' : ''}" data-font="${f.id}" aria-pressed="${d.font === f.id}">${f.name}</button>`).join('');
     $('#layout-row').innerHTML = L.LAYOUTS.map((l) =>
-      `<button type="button" class="chip ${d.layout === l.id ? 'selected' : ''}" data-layout="${l.id}">${l.name}</button>`).join('');
+      `<button type="button" class="chip ${d.layout === l.id ? 'selected' : ''}" data-layout="${l.id}" aria-pressed="${d.layout === l.id}">${l.name}</button>`).join('');
     $$('#bg-swatches .swatch').forEach((b) => b.addEventListener('click', () => {
-      if (b.dataset.bg === 'photo') { if (state.draft.imageKey) { saveState(); renderPickers(); renderPreview(); } return; }
+      if (b.dataset.bg === 'photo') { if (state.draft.imageKey) { draftChanged(); renderPickers(); renderPreview(); } return; }
       state.draft.gradient = b.dataset.gradient; state.draft.imageKey = null;
-      saveState(); renderPickers(); renderPreview();
+      draftChanged(); renderPickers(); renderPreview();
     }));
-    $$('#pattern-row .chip').forEach((b) => b.addEventListener('click', () => { state.draft.pattern = b.dataset.pattern; saveState(); renderPickers(); renderPreview(); }));
-    $$('#text-colors .swatch').forEach((b) => b.addEventListener('click', () => { state.draft.textColor = b.dataset.textcolor; state.draft.accentColor = b.dataset.textcolor; saveState(); renderPickers(); renderPreview(); }));
-    $$('#font-row .chip').forEach((b) => b.addEventListener('click', () => { state.draft.font = b.dataset.font; saveState(); renderPickers(); renderPreview(); }));
-    $$('#layout-row .chip').forEach((b) => b.addEventListener('click', () => { state.draft.layout = b.dataset.layout; saveState(); renderPickers(); renderPreview(); }));
+    $$('#pattern-row .chip').forEach((b) => b.addEventListener('click', () => { state.draft.pattern = b.dataset.pattern; draftChanged(); renderPickers(); renderPreview(); }));
+    $$('#text-colors .swatch').forEach((b) => b.addEventListener('click', () => { state.draft.textColor = b.dataset.textcolor; state.draft.accentColor = b.dataset.textcolor; draftChanged(); renderPickers(); renderPreview(); }));
+    $$('#font-row .chip').forEach((b) => b.addEventListener('click', () => { state.draft.font = b.dataset.font; draftChanged(); renderPickers(); renderPreview(); }));
+    $$('#layout-row .chip').forEach((b) => b.addEventListener('click', () => { state.draft.layout = b.dataset.layout; draftChanged(); renderPickers(); renderPreview(); }));
+  }
+  function renderAnimChips() {
+    const d = state.draft;
+    $('#anim-type-row').innerHTML = L.ANIMATION_TYPES.map((a) =>
+      `<button type="button" class="chip ${d.animType === a.id ? 'selected' : ''}" data-anim="${a.id}" aria-pressed="${d.animType === a.id}">${a.name}</button>`).join('');
+    $('#anim-speed-row').innerHTML = L.ANIMATION_SPEEDS.map((s) =>
+      `<button type="button" class="chip ${d.animSpeed === s ? 'selected' : ''}" data-speed="${s}" aria-pressed="${d.animSpeed === s}">${s}×</button>`).join('');
+    $('#anim-entrance-row').innerHTML = L.ANIMATION_ENTRANCES.map((e) =>
+      `<button type="button" class="chip ${d.animEntrance === e.id ? 'selected' : ''}" data-entrance="${e.id}" aria-pressed="${d.animEntrance === e.id}">${e.name}</button>`).join('');
+    $$('#anim-type-row .chip').forEach((b) => b.addEventListener('click', () => { state.draft.animType = b.dataset.anim; draftChanged(); renderAnimChips(); renderPreview(); }));
+    $$('#anim-speed-row .chip').forEach((b) => b.addEventListener('click', () => { state.draft.animSpeed = +b.dataset.speed; draftChanged(); renderAnimChips(); renderPreview(); }));
+    $$('#anim-entrance-row .chip').forEach((b) => b.addEventListener('click', () => { state.draft.animEntrance = b.dataset.entrance; draftChanged(); renderAnimChips(); renderPreview(); }));
+  }
+  function describeAd(d) {
+    const f = L.getFormat(d.format);
+    return `Ad preview, ${f.label}: “${d.headline || ''}” — ${d.sub || ''} Button: ${d.cta || ''}.`;
   }
   function syncEditor() {
     const d = state.draft;
@@ -400,13 +527,17 @@
     $('#f-cta').value = d.cta || '';
     $('#f-brand').value = d.brand || '';
     $('#upload-note').textContent = d.imageKey ? 'Photo attached — pick a gradient above to switch back.' : '';
+    // Video motion controls only make sense for video formats.
+    $('#anim-group').hidden = !L.isVideoFormat(d.format);
     renderStyleChips();
     renderPickers();
+    renderAnimChips();
+    renderZoomChips();
     renderPreview();
   }
   function bindField(id, key) {
     $(id).addEventListener('input', (e) => {
-      state.draft[key] = e.target.value; saveState(); renderPreview(); showProblems();
+      state.draft[key] = e.target.value; draftChangedSoon(); renderPreview(); showProblems();
     });
   }
   bindField('#f-headline', 'headline');
@@ -422,6 +553,7 @@
     const f = L.getFormat(d.format);
     await renderInto($('#preview-canvas'), d, 1);
     $('#preview-size-label').textContent = `${f.w} × ${f.h} · ${f.label.replace(/^[A-Za-z]+ · /, '')}`;
+    $('#preview-canvas').setAttribute('aria-label', describeAd(d));
     showProblems();
   }
   $('#f-upload').addEventListener('change', async (e) => {
@@ -446,8 +578,13 @@
   let aiStyle = 'photo';
   function renderStyleChips() {
     $('#style-row').innerHTML = L.IMAGE_STYLES.map((s) =>
-      `<button type="button" class="chip ${aiStyle === s.id ? 'selected' : ''}" data-style="${s.id}">${s.name}</button>`).join('');
+      `<button type="button" class="chip ${aiStyle === s.id ? 'selected' : ''}" data-style="${s.id}" aria-pressed="${aiStyle === s.id}">${s.name}</button>`).join('');
     $$('#style-row .chip').forEach((b) => b.addEventListener('click', () => { aiStyle = b.dataset.style; renderStyleChips(); }));
+  }
+  // Safari (iPhone/Mac) records real MP4; Chrome does not. The check runs
+  // live so the button only ever appears where it can work.
+  function mp4MimeSupported() {
+    try { return L.pickMp4Mime((m) => MediaRecorder.isTypeSupported(m)); } catch (e) { return null; }
   }
   async function apiPost(path, body, timeoutMs) {
     const ctrl = new AbortController();
@@ -466,13 +603,64 @@
       : kind === 'copy' ? 'Couldn’t suggest copy right now — try again in a moment.'
       : 'Couldn’t make that voice — try again, or record your own below.';
   }
+  // Image history: the last 5 AI images, kept so a good one is never lost
+  // when you regenerate. Entries live in localStorage (thumbs are small
+  // JPEGs); the full image lives in IndexedDB under the same key.
+  function renderHistory() {
+    const box = $('#image-history');
+    if (!imageHistory.length) { box.hidden = true; return; }
+    box.hidden = false;
+    $('#image-history-row').innerHTML = imageHistory.map((h) =>
+      `<button type="button" class="history-thumb ${state.draft.imageKey === h.key ? 'current' : ''}" data-hist="${h.key}" aria-label="Use generated image from ${new Date(h.createdAt).toLocaleTimeString()}">
+        <img src="${h.thumb || ''}" alt="" style="width:100%;height:100%;object-fit:cover;border-radius:8px">
+      </button>`).join('');
+    $$('#image-history-row .history-thumb').forEach((b) => b.addEventListener('click', () => {
+      state.draft.imageKey = b.dataset.hist; draftChanged();
+      renderPickers(); renderPreview(); renderHistory();
+      $('#ai-image-status').textContent = 'Using that generated image — your words stay as they are.';
+    }));
+  }
+  async function makeThumb(dataUrl) {
+    try {
+      const img = new Image();
+      await new Promise((res, rej) => { img.onload = res; img.onerror = rej; img.src = dataUrl; });
+      const c = document.createElement('canvas');
+      const s = Math.min(1, 96 / Math.max(img.naturalWidth, img.naturalHeight));
+      c.width = Math.max(1, Math.round(img.naturalWidth * s));
+      c.height = Math.max(1, Math.round(img.naturalHeight * s));
+      c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+      return c.toDataURL('image/jpeg', 0.7);
+    } catch (e) { return ''; }
+  }
   async function generateImage(isRegen) {
     const prompt = ($('#f-prompt').value || '').trim();
     const status = $('#ai-image-status');
     const btn = $('#btn-gen-image');
+    const retry = $('#btn-retry-image');
+    const prog = $('#ai-image-progress');
     if (!prompt) { status.textContent = 'Describe the picture first — a few words is enough.'; return; }
     btn.disabled = true;
-    status.textContent = 'Dreaming it up… this can take a few seconds.';
+    retry.hidden = true;
+    prog.hidden = false;
+    const t0 = Date.now();
+    // Honest progress: the model gives no progress events, so the bar shows
+    // elapsed time against the ~25s a free-tier call usually takes.
+    const tick = setInterval(() => {
+      const el = (Date.now() - t0) / 1000;
+      $('#ai-image-bar').style.width = Math.min(100, (el / 25) * 100).toFixed(0) + '%';
+      $('#ai-image-elapsed').textContent = `Working… ${Math.floor(el)}s`;
+    }, 500);
+    const stopProgress = () => { clearInterval(tick); prog.hidden = true; $('#ai-image-bar').style.width = '0%'; };
+    const fail = (httpStatus) => {
+      stopProgress();
+      // The words are never touched by a failed generation — regenerate
+      // keeps the current copy, and the retry button is right there.
+      status.textContent = aiErrorText(httpStatus, 'image')
+        + (httpStatus === 429 ? ' The free tier is busy — it usually clears in a minute.' : '')
+        + ' Your words are unchanged — try again, or use a template.';
+      retry.hidden = false;
+      btn.disabled = false;
+    };
     // One automatic retry: free-tier functions can time out on a slow first call.
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
@@ -483,25 +671,29 @@
           const key = 'img-ai-' + Date.now();
           await idbPut('images', key, data.image);
           imageCache.delete(key);
-          state.draft.imageKey = key; saveState();
+          state.draft.imageKey = key;
+          imageHistory.unshift({ key, prompt, style: aiStyle, createdAt: Date.now(), thumb: await makeThumb(data.image) });
+          imageHistory = imageHistory.slice(0, 5);
+          draftChanged();
+          stopProgress();
           $('#btn-regen-image').hidden = false;
-          status.textContent = 'AI image ready — it’s your background now. Tap Regenerate for another take.';
-          renderPickers(); renderPreview();
+          status.textContent = 'AI image ready — it’s your background now. Tap Regenerate for another take, or pick an earlier one below.';
+          renderPickers(); renderPreview(); renderHistory();
           btn.disabled = false;
           return;
         }
-        status.textContent = aiErrorText(r.status, 'image');
-        btn.disabled = false;
+        fail(r.status);
         return;
       } catch (e) {
         if (attempt === 0) { status.textContent = 'Still working… trying once more.'; continue; }
-        status.textContent = aiErrorText(0, 'image');
+        fail(0);
       }
     }
     btn.disabled = false;
   }
   $('#btn-gen-image').addEventListener('click', () => generateImage(false));
   $('#btn-regen-image').addEventListener('click', () => generateImage(true));
+  $('#btn-retry-image').addEventListener('click', () => generateImage(true));
 
   async function suggestCopy() {
     const status = $('#ai-copy-status');
@@ -644,43 +836,160 @@
     stopVideo();
     await renderInto($('#final-canvas'), d, 1);
     $('#final-size-label').textContent = `${f.w} × ${f.h} · ${f.label.replace(/^[A-Za-z]+ · /, '')}${f.seconds ? ' · ' + f.seconds + 's video' : ''}`;
+    $('#final-canvas').setAttribute('aria-label', describeAd(d));
     videoState.elapsed = 0;
     const isVideo = f.kind === 'video';
     $('#video-controls').hidden = !isVideo;
     $('#audio-section').hidden = !isVideo;
     $('#btn-export-video').hidden = !isVideo;
+    // MP4: offered only where the browser can really record it (Safari).
+    // Everywhere else the button stays hidden and a plain note says why —
+    // a webm is never renamed to .mp4.
+    const mp4 = isVideo ? mp4MimeSupported() : null;
+    $('#btn-export-mp4').hidden = !isVideo || !mp4;
+    const mp4Note = $('#mp4-note');
+    if (isVideo && !mp4) {
+      mp4Note.hidden = false;
+      mp4Note.textContent = 'MP4 isn’t available in this browser — it records WebM instead, which plays everywhere this app does. MP4 works in Safari and recent Chrome.';
+    } else {
+      mp4Note.hidden = true;
+    }
     $('#btn-export-png').hidden = isVideo;
     $('#video-time').textContent = `0:00 / ${L.formatClock(f.seconds)}`;
     $('#video-progress').style.width = '0%';
     $('#f-music').checked = !!d.music;
+    // Audio mix sliders reflect the draft.
+    $('#f-voice-vol').value = Math.round(L.clampVolume(d.voiceVol == null ? 1 : d.voiceVol) * 100);
+    $('#f-music-vol').value = Math.round(L.clampVolume(d.musicVol == null ? 0.5 : d.musicVol) * 100);
+    $('#f-voice-offset').value = d.voiceOffset || 0;
+    $('#f-voice-trim').value = d.voiceTrim || 0;
+    $('#voice-vol-label').textContent = $('#f-voice-vol').value + '%';
+    $('#music-vol-label').textContent = $('#f-music-vol').value + '%';
+    $('#voice-offset-label').textContent = (+$('#f-voice-offset').value).toFixed(1).replace(/\.0$/, '') + 's';
+    $('#voice-trim-label').textContent = (+$('#f-voice-trim').value).toFixed(1).replace(/\.0$/, '') + 's';
+    // File name: the user's custom name, or the auto name as a hint.
+    const fnInput = $('#f-filename');
+    fnInput.value = d.fileName || '';
+    fnInput.placeholder = L.exportFileName(d, isVideo ? 'webm' : 'png');
+    renderZoomChips();
     syncVoiceScript();
     renderTakes();
+    updateShareButtons();
   }
+  $('#f-filename').addEventListener('input', (e) => {
+    state.draft.fileName = e.target.value; saveState();
+  });
+  // Share / Copy image appear only when there is a real file to share and
+  // the browser genuinely supports it — no fake share links.
+  function updateShareButtons() {
+    const shareBtn = $('#btn-share');
+    const copyBtn = $('#btn-copy-image');
+    const canShareFiles = !!(navigator.canShare && lastExport && lastExport.blob
+      && navigator.canShare({ files: [new File([lastExport.blob], lastExport.filename, { type: lastExport.blob.type })] }));
+    shareBtn.hidden = !canShareFiles;
+    copyBtn.hidden = !(lastExport && lastExport.kind === 'image' && navigator.clipboard && window.ClipboardItem);
+  }
+  let toastTimer = null;
+  function showToast(text) {
+    const t = $('#export-toast');
+    t.textContent = text;
+    t.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { t.hidden = true; }, 6000);
+  }
+  $('#btn-share').addEventListener('click', async () => {
+    if (!lastExport) return;
+    try {
+      const file = new File([lastExport.blob], lastExport.filename, { type: lastExport.blob.type });
+      await navigator.share({ files: [file], title: 'My ad' });
+    } catch (e) {
+      if (e && e.name !== 'AbortError') showToast('Sharing didn’t work here — the download below still works.');
+    }
+  });
+  $('#btn-copy-image').addEventListener('click', async () => {
+    if (!lastExport || lastExport.kind !== 'image') return;
+    try {
+      await navigator.clipboard.write([new ClipboardItem({ 'image/png': lastExport.blob })]);
+      showToast('Copied — paste it into any app.');
+    } catch (e) {
+      showToast('Copy isn’t supported in this browser — download works instead.');
+    }
+  });
   $('#f-music').addEventListener('change', (e) => { state.draft.music = e.target.checked; saveState(); });
+
+  /* ---- audio mix: volumes, voice offset/trim, separate previews ---- */
+  function bindMixSlider(id, labelId, key, fmt) {
+    const el = $(id);
+    el.addEventListener('input', () => {
+      const v = +el.value;
+      state.draft[key] = key === 'musicVol' || key === 'voiceVol' ? v / 100 : v;
+      $(labelId).textContent = fmt(v);
+      saveState();
+    });
+    el.addEventListener('change', () => draftChanged());
+  }
+  bindMixSlider('#f-voice-vol', '#voice-vol-label', 'voiceVol', (v) => v + '%');
+  bindMixSlider('#f-music-vol', '#music-vol-label', 'musicVol', (v) => v + '%');
+  bindMixSlider('#f-voice-offset', '#voice-offset-label', 'voiceOffset', (v) => (+v).toFixed(1).replace(/\.0$/, '') + 's');
+  bindMixSlider('#f-voice-trim', '#voice-trim-label', 'voiceTrim', (v) => (+v).toFixed(1).replace(/\.0$/, '') + 's');
+  let musicPreviewCtx = null;
+  $('#btn-preview-voice').addEventListener('click', () => {
+    const d = state.draft;
+    const note = $('#audio-note');
+    if (!d.voiceTakeId || !audioCache.has(d.voiceTakeId)) {
+      note.textContent = 'No voiceover attached yet — record one or generate an AI voice, then attach it.';
+      return;
+    }
+    const take = audioCache.get(d.voiceTakeId);
+    const el = new Audio(take.url);
+    el.volume = L.clampVolume(d.voiceVol == null ? 1 : d.voiceVol);
+    el.currentTime = d.voiceTrim || 0;
+    el.play().catch(() => {});
+    note.textContent = 'Playing voice alone — ' + take.name;
+  });
+  $('#btn-preview-music').addEventListener('click', () => {
+    const d = state.draft;
+    if (musicPreviewCtx) {
+      musicPreviewCtx.close().catch(() => {});
+      musicPreviewCtx = null;
+      $('#btn-preview-music').textContent = '▶ Hear music alone';
+      return;
+    }
+    const ac = new (window.AudioContext || window.webkitAudioContext)();
+    const mix = ac.createGain();
+    mix.gain.value = L.clampVolume(d.musicVol == null ? 0.5 : d.musicVol);
+    mix.connect(ac.destination);
+    startMusic(ac, mix, 4);
+    musicPreviewCtx = ac;
+    $('#btn-preview-music').textContent = '⏹ Stop music preview';
+    setTimeout(() => {
+      if (musicPreviewCtx === ac) {
+        ac.close().catch(() => {});
+        musicPreviewCtx = null;
+        $('#btn-preview-music').textContent = '▶ Hear music alone';
+      }
+    }, 4200);
+  });
 
   $('#btn-play').addEventListener('click', async () => {
     const d = state.draft, f = L.getFormat(d.format);
     if (videoState.playing) { stopVideo(); renderInto($('#final-canvas'), d, 1); return; }
     videoState.playing = true;
+    videoState.voiceStarted = false;
     $('#btn-play').textContent = '⏸ Pause';
     const canvas = $('#final-canvas');
     const ctx = canvas.getContext('2d');
     const img = await getUploadImage(d);
     const t0 = performance.now() - videoState.elapsed * 1000;
-    // voiceover, if attached
-    if (d.voiceTakeId && audioCache.has(d.voiceTakeId)) {
-      const take = audioCache.get(d.voiceTakeId);
-      const el = new Audio(take.url);
-      el.currentTime = videoState.elapsed;
-      el.play().catch(() => {});
-      videoState.audioEl = el;
-    }
-    // music bed, if on
+    // music bed, if on — through a gain node at the draft's music volume
     if (d.music) {
       const ac = new (window.AudioContext || window.webkitAudioContext)();
       const dest = ac.createMediaStreamDestination();
+      const mix = ac.createGain();
+      mix.gain.value = L.clampVolume(d.musicVol == null ? 0.5 : d.musicVol);
+      mix.connect(dest);
       videoState.audioCtx = ac;
-      videoState.musicNodes = startMusic(ac, dest, f.seconds);
+      videoState.musicNodes = startMusic(ac, mix, f.seconds);
       const el = new Audio(); el.srcObject = dest.stream; el.play().catch(() => {});
       videoState.musicEl = el;
     }
@@ -692,6 +1001,17 @@
       drawAd(ctx, d, canvas.width, canvas.height, p, img);
       $('#video-progress').style.width = (p * 100).toFixed(1) + '%';
       $('#video-time').textContent = `${L.formatClock(el)} / ${L.formatClock(f.seconds)}`;
+      // voiceover starts only once the video reaches its offset, at the
+      // draft's volume, skipping the trimmed seconds.
+      if (!videoState.voiceStarted && d.voiceTakeId && audioCache.has(d.voiceTakeId) && el >= (d.voiceOffset || 0)) {
+        const take = audioCache.get(d.voiceTakeId);
+        const ael = new Audio(take.url);
+        ael.volume = L.clampVolume(d.voiceVol == null ? 1 : d.voiceVol);
+        ael.currentTime = (d.voiceTrim || 0) + Math.max(0, el - (d.voiceOffset || 0));
+        ael.play().catch(() => {});
+        videoState.audioEl = ael;
+        videoState.voiceStarted = true;
+      }
       if (p >= 1) { stopVideo(); renderInto(canvas, d, 1); videoState.elapsed = 0; return; }
       videoState.raf = requestAnimationFrame(tick);
     };
@@ -792,6 +1112,15 @@
     a.href = url; a.download = filename; document.body.appendChild(a); a.click();
     setTimeout(() => { URL.revokeObjectURL(url); a.remove(); }, 4000);
   }
+  function exportName(ext) {
+    return L.exportFileNameCustom(state.draft, ext, state.draft.fileName);
+  }
+  function finishExport(blob, filename, kind, statusText) {
+    lastExport = { blob, filename, kind };
+    $('#export-status').textContent = statusText;
+    showToast(`Saved ${filename} · ${L.formatBytes(blob.size)}`);
+    updateShareButtons();
+  }
   $('#btn-export-png').addEventListener('click', async () => {
     const d = state.draft, f = L.getFormat(d.format);
     const status = $('#export-status');
@@ -802,20 +1131,21 @@
       const img = await getUploadImage(d);
       drawAd(c.getContext('2d'), d, f.w, f.h, 1, img);
       const blob = await new Promise((res) => c.toBlob(res, 'image/png'));
-      downloadBlob(blob, L.exportFileName(d, 'png'));
-      status.textContent = `Saved ${f.w} × ${f.h} PNG.`;
+      const filename = exportName('png');
+      downloadBlob(blob, filename);
+      finishExport(blob, filename, 'image', `Saved ${f.w} × ${f.h} PNG.`);
     } catch (e) { status.textContent = 'PNG export failed — try again.'; }
   });
-  function pickVideoMime() {
-    const cands = ['video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm', ''];
-    for (const c of cands) { try { if (!c || MediaRecorder.isTypeSupported(c)) return c; } catch (e) {} }
-    return '';
-  }
-  $('#btn-export-video').addEventListener('click', async () => {
+  // One exporter for both containers. MP4 is only ever called with a real
+  // 'video/mp4' mime the browser reported as supported (Safari) — a webm
+  // is never renamed to .mp4.
+  async function exportVideo(mime, ext) {
     const d = state.draft, f = L.getFormat(d.format);
     const status = $('#export-status');
-    const btn = $('#btn-export-video');
-    btn.disabled = true;
+    const prog = $('#export-progress');
+    const btns = [$('#btn-export-video'), $('#btn-export-mp4')];
+    btns.forEach((b) => { if (b) b.disabled = true; });
+    prog.hidden = false;
     status.textContent = 'Recording video… 0:00 / ' + L.formatClock(f.seconds);
     try {
       // Export at the format's real size on a dedicated canvas (not the preview).
@@ -824,23 +1154,34 @@
       const ctx = canvas.getContext('2d');
       const img = await getUploadImage(d);
       const stream = canvas.captureStream(30);
-      // audio graph: voiceover and/or music bed into one destination
+      // audio graph: voiceover and/or music bed, each through its own
+      // gain node at the draft's volumes, into one destination
       let audioCtx = null, audioDest = null;
       const audioTracks = [];
       if (d.music || d.voiceTakeId) {
         audioCtx = new (window.AudioContext || window.webkitAudioContext)();
         audioDest = audioCtx.createMediaStreamDestination();
-        if (d.music) startMusic(audioCtx, audioDest, f.seconds);
+        if (d.music) {
+          const musicGain = audioCtx.createGain();
+          musicGain.gain.value = L.clampVolume(d.musicVol == null ? 0.5 : d.musicVol);
+          musicGain.connect(audioDest);
+          startMusic(audioCtx, musicGain, f.seconds);
+        }
         if (d.voiceTakeId && audioCache.has(d.voiceTakeId)) {
           const take = audioCache.get(d.voiceTakeId);
           const buf = await audioCtx.decodeAudioData(await take.blob.arrayBuffer());
-          const src = audioCtx.createBufferSource(); src.buffer = buf; src.connect(audioDest);
-          src.start();
+          const win = L.voicePlayWindow(buf.duration, d.voiceOffset || 0, d.voiceTrim || 0, f.seconds);
+          if (win.playFor > 0) {
+            const voiceGain = audioCtx.createGain();
+            voiceGain.gain.value = L.clampVolume(d.voiceVol == null ? 1 : d.voiceVol);
+            voiceGain.connect(audioDest);
+            const src = audioCtx.createBufferSource(); src.buffer = buf; src.connect(voiceGain);
+            src.start(win.startAt, win.skip, win.playFor);
+          }
         }
         audioTracks.push(...audioDest.stream.getAudioTracks());
       }
       const recStream = new MediaStream([...stream.getVideoTracks(), ...audioTracks]);
-      const mime = pickVideoMime();
       const rec = new MediaRecorder(recStream, mime ? { mimeType: mime } : undefined);
       const chunks = [];
       rec.ondataavailable = (e) => { if (e.data && e.data.size) chunks.push(e.data); };
@@ -852,7 +1193,11 @@
           const el = (performance.now() - t0) / 1000;
           const p = Math.min(1, el / f.seconds);
           drawAd(ctx, d, canvas.width, canvas.height, p, img);
-          $('#video-progress').style.width = (p * 100).toFixed(1) + '%';
+          const progState = L.exportProgress(el, f.seconds);
+          $('#video-progress').style.width = progState.pct + '%';
+          $('#export-bar').style.width = progState.pct + '%';
+          $('#export-pct').textContent = progState.pct + '%';
+          $('#export-eta').textContent = progState.remaining > 0 ? `About ${progState.remaining}s left` : 'Finishing…';
           $('#video-time').textContent = `${L.formatClock(el)} / ${L.formatClock(f.seconds)}`;
           status.textContent = `Recording video… ${L.formatClock(el)} / ${L.formatClock(f.seconds)}`;
           if (p >= 1) resolve(); else requestAnimationFrame(tick);
@@ -862,14 +1207,22 @@
       rec.stop();
       await done;
       if (audioCtx) await audioCtx.close().catch(() => {});
-      const blob = new Blob(chunks, { type: rec.mimeType || 'video/webm' });
+      const blob = new Blob(chunks, { type: rec.mimeType || (ext === 'mp4' ? 'video/mp4' : 'video/webm') });
       if (!blob.size) throw new Error('empty recording');
-      downloadBlob(blob, L.exportFileName(d, 'webm'));
-      status.textContent = `Saved video (${(blob.size / 1024).toFixed(0)} KB).`;
+      const filename = exportName(ext);
+      downloadBlob(blob, filename);
+      prog.hidden = true;
+      finishExport(blob, filename, 'video', `Saved video (${L.formatBytes(blob.size)}).`);
     } catch (e) {
+      prog.hidden = true;
       status.textContent = 'Video export failed — try again (' + (e.message || 'unknown error') + ').';
-    } finally { btn.disabled = false; }
+    } finally { btns.forEach((b) => { if (b) b.disabled = false; }); }
+  }
+  $('#btn-export-video').addEventListener('click', () => {
+    const mime = L.pickVideoMime(null, (m) => { try { return MediaRecorder.isTypeSupported(m); } catch (e) { return false; } });
+    exportVideo(mime, 'webm');
   });
+  $('#btn-export-mp4').addEventListener('click', () => exportVideo('video/mp4', 'mp4'));
 
   /* ---------------- my ads ---------------- */
   // renderAdsList is async (thumbnails) and is called from boot + showView —
@@ -903,8 +1256,10 @@
     $$('#ads-list [data-edit]').forEach((b) => b.addEventListener('click', () => {
       const ad = state.ads.find((a) => a.id === b.dataset.edit);
       if (!ad) return;
-      state.draft = JSON.parse(JSON.stringify(ad.design));
+      state.draft = { ...L.blankDesign(), ...JSON.parse(JSON.stringify(ad.design)) };
       state.editingId = ad.id; saveState();
+      restoredDraft = false;
+      hist = L.historyNew(JSON.stringify(state.draft)); updateUndoRedo();
       showView('builder'); gotoStep(2);
     }));
     $$('#ads-list [data-dup]').forEach((b) => b.addEventListener('click', async () => {
@@ -952,11 +1307,14 @@
     await idbClear('images').catch(() => {});
     await idbClear('audio').catch(() => {});
     imageCache.clear(); audioCache.clear(); takes = [];
+    imageHistory = [];
     state.ads = []; state.draft = L.blankDesign(); state.editingId = null;
     voiceScriptKey = null;
+    restoredDraft = false;
+    hist = L.historyNew(JSON.stringify(state.draft)); updateUndoRedo();
     clearExportStatus();
     seedAds();
-    renderStep1(); renderAdsList(); drawHowto();
+    renderStep1(); renderAdsList(); drawHowto(); renderHistory();
   });
 
   /* ---------------- how-it-works strip ---------------- */
@@ -983,6 +1341,9 @@
   if (!state.ads.length) seedAds();
   renderStep1();
   renderAdsList();
+  renderHistory();
+  updateUndoRedo();
+  updateDraftSaved();
   drawHowto();
   showView('home');
 })();

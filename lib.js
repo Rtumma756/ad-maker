@@ -13,6 +13,20 @@ const AdLib = (() => {
   const getFormat = (id) => FORMATS.find((f) => f.id === id) || FORMATS[0];
   const isVideoFormat = (id) => getFormat(id).kind === 'video';
 
+  /* ---------------- platform presets ---------------- */
+  // Named shortcuts that map to the six real formats — no new sizes, so
+  // nothing new to render or export; the value is the name + the note.
+  const PLATFORM_PRESETS = [
+    { id: 'ig-post', name: 'Instagram post', format: 'image-square', note: '1:1 · feed' },
+    { id: 'ig-story', name: 'Instagram Story / Reel', format: 'image-story', note: '9:16 · full screen' },
+    { id: 'tiktok', name: 'TikTok', format: 'video-15', note: '9:16 · 15s vertical' },
+    { id: 'shorts', name: 'YouTube Shorts', format: 'video-15', note: '9:16 · 15s vertical' },
+    { id: 'linkedin', name: 'LinkedIn landscape', format: 'image-landscape', note: '16:9 · feed' },
+    { id: 'facebook', name: 'Facebook ad', format: 'poster', note: '4:5 · feed' },
+    { id: 'print', name: 'Print poster', format: 'poster', note: '4:5 · print ratio' },
+  ];
+  const getPlatformPreset = (id) => PLATFORM_PRESETS.find((p) => p.id === id) || null;
+
   /* ---------------- templates ---------------- */
   const TEMPLATES = [
     { id: 'sale', name: 'Sale', headline: 'BIG SALE', sub: 'Up to 50% off everything. This weekend only.', cta: 'Shop now', gradient: 'sunset', font: 'bold' },
@@ -81,29 +95,70 @@ const AdLib = (() => {
     const s = Math.max(0, Math.floor(totalSeconds));
     return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
   }
+  /* ---------------- video animation options ---------------- */
+  // animType: 'rise' = slide up + fade (the original look); 'fade' = fade
+  // only, no motion; 'zoom' = stronger Ken Burns + fade. animSpeed scales
+  // the entrance window (2x = entrances finish in half the time);
+  // animEntrance shifts the sub/CTA entrances earlier or later.
+  const ANIMATION_TYPES = [
+    { id: 'rise', name: 'Rise' },
+    { id: 'fade', name: 'Fade' },
+    { id: 'zoom', name: 'Zoom' },
+  ];
+  const ANIMATION_SPEEDS = [0.5, 1, 1.5, 2];
+  const ANIMATION_ENTRANCES = [
+    { id: 'early', name: 'Early', factor: 0.7 },
+    { id: 'normal', name: 'Normal', factor: 1 },
+    { id: 'late', name: 'Late', factor: 1.35 },
+  ];
+  const getAnimationType = (id) => ANIMATION_TYPES.find((a) => a.id === id) || ANIMATION_TYPES[0];
+  const getEntrance = (id) => ANIMATION_ENTRANCES.find((e) => e.id === id) || ANIMATION_ENTRANCES[1];
   // Video animation keyframes as fractions of the total duration.
-  function videoKeyframes(seconds) {
+  // opts: { speed, entrance } — speed compresses the entrance window,
+  // entrance shifts sub/CTA later/earlier; the result stays ordered and
+  // inside [0, 1] for every combination.
+  function videoKeyframes(seconds, opts) {
+    const o = opts || {};
+    const speed = ANIMATION_SPEEDS.includes(o.speed) ? o.speed : 1;
+    const shift = getEntrance(o.entrance).factor;
+    const scale = (f) => clamp((f * shift) / speed, 0, 0.9);
+    // Enforce ordering after clamping: each step is at least the previous.
+    const headlineDone = scale(0.18);
+    const subIn = Math.max(headlineDone, scale(0.18));
+    const subDone = Math.max(subIn, scale(0.5));
+    const ctaIn = Math.max(subDone, scale(0.55));
+    const ctaDone = Math.max(ctaIn, scale(0.8));
+    // The hold starts after everything is in — at slow speeds the
+    // entrances run late, so the hold slides later too (never past 0.98).
+    const holdAt = Math.min(0.98, Math.max(0.85, ctaDone + 0.05));
     return {
-      headlineIn: 0.0, headlineDone: 0.18,
-      subIn: 0.18, subDone: 0.5,
-      ctaIn: 0.55, ctaDone: 0.8,
-      holdAt: 0.85, end: 1.0,
+      headlineIn: 0.0, headlineDone,
+      subIn, subDone,
+      ctaIn, ctaDone,
+      holdAt, end: 1.0,
       duration: seconds,
     };
   }
   // easeOutCubic, pure — used by the canvas animation
   function easeOutCubic(t) { return 1 - Math.pow(1 - clamp(t, 0, 1), 3); }
   // Ken Burns: slow zoom + drift over the video. Returns scale and offsets (fractions of W/H).
-  function kenBurnsAt(progress) {
+  // 'zoom' doubles the zoom; 'fade' has no motion at all.
+  function kenBurnsAt(progress, animType) {
     const p = clamp(progress, 0, 1);
-    return { scale: 1 + 0.08 * p, dx: -0.02 * p, dy: -0.015 * p };
+    if (animType === 'fade') return { scale: 1, dx: 0, dy: 0 };
+    const z = animType === 'zoom' ? 0.15 : 0.08;
+    return { scale: 1 + z * p, dx: -0.02 * p, dy: -0.015 * p };
   }
+  // Does this animation type slide text up as it fades in? Only 'rise'.
+  function animSlides(animType) { return (animType || 'rise') === 'rise'; }
   // Text-block zones as fractions of canvas W/H for a layout.
   // Returns { brand, headline, sub, cta } each { x, y, w, align } (y = top of block).
   function layoutZones(formatId, layoutId) {
     const f = getFormat(formatId);
     const portrait = f.h >= f.w;
-    const pad = portrait ? 0.07 : 0.06;
+    // Safe-area padding: text never sits within 8% (portrait) / 7%
+    // (landscape) of an edge, so nothing is clipped by the frame.
+    const pad = portrait ? 0.08 : 0.07;
     const zones = {
       brand: { x: 0.5, y: 0.045, w: 1 - pad * 2, align: 'center' },
       cta: { x: 0.5, y: 0, w: 1 - pad * 2, align: 'center' },
@@ -138,11 +193,19 @@ const AdLib = (() => {
   function voiceOverLimit(seconds) { return seconds >= VOICE_MAX_SECONDS; }
 
   /* ---------------- AI helpers (prompt-to-ad) ---------------- */
+  /* Image styles — tuned Dec 4 for a polished, professional ad look.
+     Each line carries lighting, composition, palette, depth, texture and
+     mood, not just a one-word genre, so the model renders an ad visual
+     rather than a generic stock image. The Gemini image endpoint has no
+     separate negative-prompt field, so negatives are folded into positive
+     phrasing ("clean composition", "no text…") in buildImagePrompt. */
   const IMAGE_STYLES = [
-    { id: 'photo', name: 'Photo', line: 'Photorealistic photograph, natural light, sharp detail.' },
-    { id: 'illustration', name: 'Illustration', line: 'Flat modern illustration, clean shapes, bold colours.' },
-    { id: 'minimal', name: 'Minimal', line: 'Minimal composition, lots of empty space, soft tones, one subject.' },
-    { id: 'bold', name: 'Bold', line: 'Bold high-contrast advertising shot, vivid colour, dramatic light.' },
+    { id: 'photo', name: 'Photo', line: 'Photorealistic advertising photograph, shot on a 50mm lens, soft directional daylight, shallow depth of field, true-to-life colour, crisp detail, clean professional composition with one clear subject.' },
+    { id: 'illustration', name: 'Illustration', line: 'Flat modern vector illustration, clean geometric shapes, generous negative space, harmonious limited colour palette, subtle grain texture, polished editorial advertising style.' },
+    { id: 'minimal', name: 'Minimal', line: 'Minimal premium composition, one hero subject, vast calm negative space, soft muted tones with one warm accent, gentle diffused light, quiet confident mood, high-end brand-campaign feel.' },
+    { id: 'bold', name: 'Bold', line: 'Bold high-energy advertising shot, vivid saturated colour, dramatic directional light with strong shadows, dynamic angle, punchy contrast, crisp edges, made to stop the scroll.' },
+    { id: 'premium', name: 'Premium', line: 'Luxury editorial photograph, rich warm tones, elegant materials, marble, silk and soft gold accents, soft window light, refined balanced composition, understated premium mood.' },
+    { id: 'vibrant', name: 'Vibrant', line: 'Vibrant social-media photograph, saturated candy colours, playful energy, golden-hour glow, lively composition, fresh and fun, made for the feed.' },
   ];
   const getImageStyle = (id) => IMAGE_STYLES.find((s) => s.id === id) || IMAGE_STYLES[0];
   // Gemini aspect ratios supported by gemini-2.5-flash-image.
@@ -154,9 +217,11 @@ const AdLib = (() => {
   }
   // Client-side mirror of the server prompt (the server rebuilds it
   // authoritatively; this is what the user sees + what tests check).
+  // The user's words are capped at 400 chars so a pasted paragraph can't
+  // balloon the prompt past the model's useful length.
   function buildImagePrompt(userPrompt, styleId) {
     const style = getImageStyle(styleId);
-    return `${style.line} Advertisement background visual: ${String(userPrompt || '').trim()}. ` +
+    return `${style.line} Advertisement background visual: ${String(userPrompt || '').trim().slice(0, 400)}. ` +
       'No text, no words, no letters, no logos, no watermark. Leave clear space for overlay text.';
   }
   function truncateToWords(text, maxChars) {
@@ -177,6 +242,128 @@ const AdLib = (() => {
   // the current ad whenever any of these change — never another ad's text.
   function voiceScriptKey(editingId, design) {
     return [editingId || '', design.format, design.template, design.headline, design.sub].join('');
+  }
+
+  /* ---------------- audio controls ---------------- */
+  const clampVolume = (v) => clamp(Number(v) || 0, 0, 1);
+  // Where a voiceover take plays inside a video of `seconds`: offset delays
+  // the start, trim skips that many seconds off the front of the take.
+  // Returns { startAt, skip, playFor } — playFor never runs past the video end.
+  function voicePlayWindow(takeDuration, offset, trim, videoSeconds) {
+    const startAt = clamp(Number(offset) || 0, 0, Math.max(0, (videoSeconds || 0) - 0.5));
+    const skip = clamp(Number(trim) || 0, 0, Math.max(0, takeDuration || 0));
+    const playFor = Math.max(0, Math.min((takeDuration || 0) - skip, (videoSeconds || 0) - startAt));
+    return { startAt, skip, playFor };
+  }
+
+  /* ---------------- export helpers ---------------- */
+  function formatBytes(n) {
+    const b = Math.max(0, Math.round(n || 0));
+    if (b < 1024) return b + ' B';
+    if (b < 1024 * 1024) return (b / 1024).toFixed(1) + ' KB';
+    return (b / (1024 * 1024)).toFixed(1) + ' MB';
+  }
+  // Export progress: elapsed seconds into a `total`-second video export.
+  // Returns { pct, remaining } — remaining is the honest time left.
+  function exportProgress(elapsed, total) {
+    const t = Math.max(1, total || 1);
+    const e = clamp(elapsed || 0, 0, t);
+    return { pct: Math.round((e / t) * 100), remaining: Math.max(0, Math.ceil(t - e)) };
+  }
+  // MediaRecorder mime pickers — pure, the browser passes isTypeSupported.
+  // mp4 works in Safari (iPhone/Mac) but NOT in Chrome; webm is the
+  // fallback everywhere. Never rename a webm to .mp4 — no mp4, no MP4 button.
+  function pickVideoMime(cands, isSupported) {
+    const list = cands || ['video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm', ''];
+    for (const c of list) {
+      try { if (!c || isSupported(c)) return c; } catch (e) { /* ignore */ }
+    }
+    return '';
+  }
+  function pickMp4Mime(isSupported) {
+    try { return isSupported('video/mp4') ? 'video/mp4' : null; } catch (e) { return null; }
+  }
+  function sanitizeFileName(name) {
+    return (name || '')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 60) || 'ad';
+  }
+  // Custom name wins when the user typed one; otherwise the headline slug.
+  function exportFileNameCustom(design, ext, customName) {
+    const f = getFormat(design.format);
+    const stamp = new Date().toISOString().slice(0, 10);
+    const base = (customName || '').trim() ? sanitizeFileName(customName) : slugify(design.headline);
+    return `${base}-${f.id}-${stamp}.${ext}`;
+  }
+
+  /* ---------------- preview zoom ---------------- */
+  const ZOOM_LEVELS = [
+    { id: 'fit', name: 'Fit to screen' },
+    { id: '50', name: '50%' },
+    { id: '75', name: '75%' },
+    { id: '100', name: '100%' },
+  ];
+  const getZoom = (id) => ZOOM_LEVELS.find((z) => z.id === id) || ZOOM_LEVELS[0];
+  // Display width of the preview canvas as % of its column. 'fit' fills the
+  // column (CSS also caps its height so tall formats stay above the fold).
+  function zoomWidthPct(zoomId) {
+    return zoomId === '50' ? 50 : zoomId === '75' ? 75 : 100;
+  }
+
+  /* ---------------- undo / redo (draft history) ---------------- */
+  // History is { past: [snapshot...], present: snapshot, future: [snapshot...] }.
+  // Snapshots are plain draft JSON; equality is by JSON string.
+  function historyNew(snapshot, max) {
+    return { past: [], present: snapshot, future: [], max: max || 50 };
+  }
+  function historyPush(h, snapshot) {
+    if (JSON.stringify(snapshot) === JSON.stringify(h.present)) return h;
+    const past = [...h.past, h.present].slice(-(h.max || 50));
+    return { past, present: snapshot, future: [], max: h.max || 50 };
+  }
+  function historyUndo(h) {
+    if (!h.past.length) return h;
+    const present = h.past[h.past.length - 1];
+    return { past: h.past.slice(0, -1), present, future: [h.present, ...h.future], max: h.max || 50 };
+  }
+  function historyRedo(h) {
+    if (!h.future.length) return h;
+    const present = h.future[0];
+    return { past: [...h.past, h.present], present, future: h.future.slice(1), max: h.max || 50 };
+  }
+
+  /* ---------------- colour contrast (template quality) ---------------- */
+  // Relative luminance of a #rrggbb colour, 0 (black) to 1 (white).
+  function hexLuminance(hex) {
+    const m = /^#?([0-9a-f]{6})$/i.exec(String(hex || '').trim());
+    if (!m) return 0;
+    const ch = (i) => {
+      const v = parseInt(m[1].slice(i, i + 2), 16) / 255;
+      return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+    };
+    return 0.2126 * ch(0) + 0.7152 * ch(2) + 0.0722 * ch(4);
+  }
+  // WCAG contrast ratio between two #rrggbb colours.
+  function contrastRatio(a, b) {
+    const l1 = hexLuminance(a), l2 = hexLuminance(b);
+    const hi = Math.max(l1, l2), lo = Math.min(l1, l2);
+    return (hi + 0.05) / (lo + 0.05);
+  }
+  // A gradient is "light" when its average stop luminance is high — white
+  // text on it needs a soft shadow to stay readable (amber is the worst:
+  // white on #ffd200 is ~1.9:1 with no shadow).
+  function isLightGradient(g) {
+    if (!g || !g.c1 || !g.c2) return false;
+    return (hexLuminance(g.c1) + hexLuminance(g.c2)) / 2 > 0.45;
+  }
+  // Text shadow for canvas text, or null when the background is dark enough.
+  function textShadowFor(design, hasImage) {
+    if (hasImage) return null; // uploaded/AI photos already get a dark overlay
+    return isLightGradient(getGradient(design.gradient))
+      ? { color: 'rgba(0,0,0,0.45)', blur: 0.012 }
+      : null;
   }
 
   /* ---------------- canvas text fitting (pure, ctx-injected) ---------------- */
@@ -233,6 +420,10 @@ const AdLib = (() => {
       textColor: '#ffffff', accentColor: '#ffffff',
       imageKey: null, // IndexedDB key when the user uploads a photo
       voiceTakeId: null, music: false,
+      // video animation + audio (round Dec 4)
+      animType: 'rise', animSpeed: 1, animEntrance: 'normal',
+      musicVol: 0.5, voiceVol: 1, voiceOffset: 0, voiceTrim: 0,
+      fileName: '', // custom export filename base; empty = headline slug
     };
   }
   function applyTemplate(design, templateId) {
@@ -242,11 +433,20 @@ const AdLib = (() => {
 
   return {
     FORMATS, getFormat, isVideoFormat,
+    PLATFORM_PRESETS, getPlatformPreset,
     TEMPLATES, getTemplate,
     GRADIENTS, getGradient, PATTERNS, getPattern,
     FONTS, getFont, LAYOUTS, getLayout,
     clamp, slugify, exportFileName, formatClock,
-    videoKeyframes, easeOutCubic, kenBurnsAt, layoutZones,
+    ANIMATION_TYPES, ANIMATION_SPEEDS, ANIMATION_ENTRANCES,
+    getAnimationType, getEntrance,
+    videoKeyframes, easeOutCubic, kenBurnsAt, animSlides, layoutZones,
+    clampVolume, voicePlayWindow,
+    formatBytes, exportProgress, pickVideoMime, pickMp4Mime,
+    sanitizeFileName, exportFileNameCustom,
+    ZOOM_LEVELS, getZoom, zoomWidthPct,
+    historyNew, historyPush, historyUndo, historyRedo,
+    hexLuminance, contrastRatio, isLightGradient, textShadowFor,
     validateDesign, VOICE_MAX_SECONDS, voiceOverLimit,
     IMAGE_STYLES, getImageStyle, aspectForFormat, buildImagePrompt,
     truncateToWords, buildVoiceScript, voiceScriptKey,
