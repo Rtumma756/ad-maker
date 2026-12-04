@@ -259,7 +259,15 @@
     if (name === 'home') { stopVideo(); renderAdsList(); drawHowto(); }
     window.scrollTo(0, 0);
   }
+  // The export status line ("Saved … PNG.", "Saved to My ads.") describes
+  // the action just taken on the CURRENT draft — it must never linger
+  // across steps or drafts, or a fresh draft looks already saved.
+  function clearExportStatus() {
+    const s = $('#export-status');
+    if (s) s.textContent = '';
+  }
   function gotoStep(n) {
+    clearExportStatus();
     state.step = n;
     $$('.step-dot').forEach((b) => b.classList.toggle('active', +b.dataset.step === n));
     $$('.step-pane').forEach((p) => p.classList.toggle('active', p.id === 'step-' + n));
@@ -353,10 +361,10 @@
       return `<button type="button" class="template-card ${d.template === t.id ? 'selected' : ''}" data-template="${t.id}" style="background:${g.css}">${t.name}</button>`;
     }).join('');
     $$('#format-grid .format-card').forEach((b) => b.addEventListener('click', () => {
-      state.draft.format = b.dataset.format; saveState(); renderStep1();
+      state.draft.format = b.dataset.format; saveState(); renderStep1(); clearExportStatus();
     }));
     $$('#template-grid .template-card').forEach((b) => b.addEventListener('click', () => {
-      state.draft = L.applyTemplate(state.draft, b.dataset.template); saveState(); renderStep1();
+      state.draft = L.applyTemplate(state.draft, b.dataset.template); saveState(); renderStep1(); clearExportStatus();
     }));
   }
 
@@ -539,6 +547,10 @@
       el.value = L.buildVoiceScript(state.draft);
       voiceScriptKey = key;
     }
+    // The placeholder is the same derived script: when the box is empty
+    // (user cleared it), the hint must show the CURRENT ad's copy — the
+    // hardcoded Sale line used to sit under a launch ad forever.
+    el.placeholder = L.buildVoiceScript(state.draft) || 'A short line, in your own words.';
     $('#voice-count').textContent = `${el.value.length} / 200`;
   }
   $('#f-voice-script').addEventListener('input', () => {
@@ -942,6 +954,7 @@
     imageCache.clear(); audioCache.clear(); takes = [];
     state.ads = []; state.draft = L.blankDesign(); state.editingId = null;
     voiceScriptKey = null;
+    clearExportStatus();
     seedAds();
     renderStep1(); renderAdsList(); drawHowto();
   });

@@ -408,6 +408,51 @@ try {
   await wide.click('.step-dot[data-step="3"]');
   check('wide tap on a step dot still works', await wide.locator('#step-3.active').isVisible());
   await wide.close();
+
+  // 16. Export status never lingers across steps/drafts, and the voiceover
+  //     placeholder follows the current ad (cosmetic fixes).
+  await page.click('.step-dot[data-step="1"]');
+  await page.click('[data-format="image-square"]');
+  await page.click('[data-template="sale"]');
+  await page.click('.step-dot[data-step="3"]');
+  const dl4 = page.waitForEvent('download', { timeout: 20000 });
+  await page.click('#btn-export-png');
+  const d4 = await dl4;
+  await d4.saveAs('/tmp/admaker-test-status.png');
+  await page.waitForFunction(() => document.querySelector('#export-status').textContent.includes('Saved'), null, { timeout: 5000 });
+  check('export status reports saved PNG', (await page.locator('#export-status').textContent()).includes('Saved 1080 × 1080 PNG'));
+  await page.click('.step-dot[data-step="2"]');
+  await page.click('.step-dot[data-step="3"]');
+  check('export status cleared after leaving and returning to step 3',
+    (await page.locator('#export-status').textContent()) === '');
+  await page.click('#btn-save-ad');
+  await page.waitForTimeout(300);
+  check('save sets status', (await page.locator('#export-status').textContent()).includes('Saved to My ads'));
+  await page.click('#btn-my-ads');
+  await page.click('#btn-start');
+  await page.click('[data-goto="2"]');
+  await page.click('[data-goto="3"]');
+  check('export status cleared on a fresh draft',
+    (await page.locator('#export-status').textContent()) === '');
+  // Voiceover placeholder: launch template's own copy, not the Sale line.
+  // (The voiceover box lives in the audio section, shown for video only.)
+  await page.click('.step-dot[data-step="1"]');
+  await page.click('[data-format="video-15"]');
+  await page.click('[data-template="launch"]');
+  await page.click('.step-dot[data-step="3"]');
+  await page.waitForTimeout(300);
+  await page.fill('#f-voice-script', '');
+  const phLaunch = await page.locator('#f-voice-script').getAttribute('placeholder');
+  check('voiceover placeholder follows launch ad',
+    phLaunch && phLaunch.includes('Something new is here') && !phLaunch.includes('BIG SALE'), phLaunch);
+  await page.click('.step-dot[data-step="1"]');
+  await page.click('[data-template="sale"]');
+  await page.click('.step-dot[data-step="3"]');
+  await page.waitForTimeout(300);
+  await page.fill('#f-voice-script', '');
+  const phSale = await page.locator('#f-voice-script').getAttribute('placeholder');
+  check('voiceover placeholder follows sale ad',
+    phSale && phSale.includes('BIG SALE') && !phSale.includes('Something new'), phSale);
 } catch (e) {
   console.log('  FAIL e2e threw: ' + (e && e.message));
   failures++;

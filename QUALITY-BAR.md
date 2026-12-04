@@ -82,16 +82,27 @@ untested live flow is unfinished work.
     on inputs/text fields never navigate; a tap right after a swipe is never
     eaten. Root cause was listeners scoped to `#view-builder` (dead outside
     the column) plus a stale-timer bug that nulled a new swipe mid-drag.
+20. **Export status never lingers (fix Dec 4):** "Saved … PNG." / "Saved to
+    My ads." is cleared on every step navigation and every format/template/
+    draft change, so a status line only ever describes the action just taken
+    on the current draft — a fresh draft never looks already saved.
+21. **Voiceover placeholder follows the current ad (fix Dec 4):** the
+    placeholder is derived from the current ad's headline + sub the same way
+    the script value is; when the box is empty it shows the current ad's
+    copy, never a stale template's line (the hardcoded Sale line used to sit
+    under a launch ad).
 
 ## Regression gate
 
-- `node tests/regression.mjs` — 79 pure-logic checks (formats, templates,
+- `node tests/regression.mjs` — 85 pure-logic checks (formats, templates,
   prompt/aspect/voice-script helpers, validation, clock, keyframes,
-  fitLines/wrapLines, voiceScriptKey, swipeDirection, isDragEndClick).
-- `node tests/e2e.spec.mjs` — 69 headless-Chromium checks at 390px (full
+  fitLines/wrapLines, voiceScriptKey, swipeDirection, isDragEndClick,
+  per-template voice-script derivation — the placeholder's source).
+- `node tests/e2e.spec.mjs` — 75 headless-Chromium checks at 390px (full
   user flows incl. video export with audio, PNG sizes, AI fallbacks, swipe
   mouse + touch, subtext differentials, voice-script carry-over, 1280px
-  outside-column drags).
+  outside-column drags, export-status clearing, voiceover-placeholder
+  derivation).
 - `node tests/smoke-live.mjs` — live production checks (homepage + assets
   200, API routes answer 503 `not_configured` until keys are set).
 

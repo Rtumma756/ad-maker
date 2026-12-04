@@ -92,6 +92,15 @@ check('voice script capped at 200', AdLib.buildVoiceScript({ headline: 'x'.repea
 const launchScript = AdLib.buildVoiceScript(AdLib.applyTemplate(AdLib.blankDesign(), 'launch'));
 check('voice script derives from launch template, not sale',
   launchScript.includes('Something new is here') && !launchScript.includes('BIG SALE') && !launchScript.includes('50% off'));
+// The voiceover placeholder is derived from the same script: for EVERY
+// template the derived copy must be that template's own words, never
+// another template's (a stale Sale placeholder used to sit under a launch ad).
+for (const t of AdLib.TEMPLATES) {
+  const s = AdLib.buildVoiceScript(AdLib.applyTemplate(AdLib.blankDesign(), t.id));
+  const otherHeadline = AdLib.TEMPLATES.some((o) => o.id !== t.id && s.includes(o.headline));
+  check(`voice script for ${t.id} is its own copy (placeholder source)`,
+    s.includes(t.headline) && !otherHeadline, s);
+}
 // The voiceover box must re-derive when the ad/format/template changes.
 const saleDesign = AdLib.applyTemplate(AdLib.blankDesign(), 'sale');
 const launchDesign = AdLib.applyTemplate(AdLib.blankDesign(), 'launch');
