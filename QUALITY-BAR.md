@@ -227,6 +227,22 @@ untested live flow is unfinished work.
     re-rendered step 1 after the draft was blanked. `startFreshAd()`
     now calls `renderStep1()`.
 
+## Edit-ad stale-highlight fix, Dec 4 (sibling of item 44, found in live re-verification)
+
+45. **Editing a saved ad re-renders the step-1 highlight (fix Dec 4):**
+    My ads → Edit loaded the saved ad's draft and went to step 2
+    without re-rendering step 1, so going back showed the previous
+    draft's format/template still lit (Square + Sale while editing the
+    Poster/Event "You're invited" ad). Root cause is the same as item
+    44: the step-1 highlight is rendered DOM, and `gotoStep(1)` never
+    re-rendered it. Fix: `gotoStep(1)` now calls `renderStep1()` — the
+    single choke point, so every arrival at step 1 reflects the current
+    draft. Copy/duplicate never swap the draft, and undo/redo already
+    re-render step 1 via `applyHistory()`, so no other entry point had
+    the staleness. Regression test 18j (e2e): edit the seeded Poster
+    ad from a Square draft, go to step 1, assert Poster + Event
+    selected and Square + Sale cleared, no reload.
+
 ## Regression gate
 
 - `node tests/regression.mjs` — 198 pure-logic checks (formats, templates,
@@ -240,7 +256,7 @@ untested live flow is unfinished work.
   layouts, new draft defaults; plus the fix round: prompt/style/preset
   as draft fields, history serialize/restore, motion-speed keyframe
   stretching).
-- `node tests/e2e.spec.mjs` — 150 headless-Chromium checks at 390px (full
+- `node tests/e2e.spec.mjs` — 156 headless-Chromium checks at 390px (full
   user flows incl. video export with audio, PNG sizes, AI fallbacks, swipe
   mouse + touch, subtext differentials, voice-script carry-over, 1280px
   outside-column drags, export-status clearing, voiceover-placeholder
@@ -255,7 +271,10 @@ untested live flow is unfinished work.
   sticky measured by real scrolling on steps 2 and 3; plus the micro-fix
   round: undo history survives a reload in full (two edits → undo →
   first edit → undo → seed) and Start fresh re-renders the step-1
-  highlight immediately (Square selected, Video cleared, no reload).
+  highlight immediately (Square selected, Video cleared, no reload);
+  plus the Edit-ad fix: editing a saved Poster ad from a Square draft
+  shows Poster + Event selected on step 1, Square + Sale cleared, no
+  reload.
 - `node tests/smoke-live.mjs` — live production checks (homepage + assets
   200, API routes answer 405 on GET and 400 validation errors on empty
   bodies — no real model calls burned).

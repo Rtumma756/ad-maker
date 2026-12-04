@@ -793,6 +793,25 @@ try {
   check('Start fresh shows Square selected on step 1 without a reload', await page.locator('[data-format="image-square"].selected').isVisible());
   check('Start fresh clears the old Video selection on step 1', await page.locator('[data-format="video-15"].selected').count() === 0);
 
+  // 18j. Edit-ad path re-renders the step-1 highlight: editing the seeded
+  // Poster/Event ad from a Square draft must show Poster + Event selected
+  // on step 1 without a reload. The old code loaded the saved draft and
+  // went to step 2 without re-rendering step 1, so going back showed the
+  // previous draft's Square + Sale still lit.
+  await page.evaluate(() => localStorage.clear());
+  await page.goto(`http://127.0.0.1:${PORT}/`, { waitUntil: 'networkidle' });
+  await page.waitForTimeout(400);
+  await page.locator('#ads-list .ad-card', { hasText: 'Poster' }).locator('[data-edit]').click();
+  await page.waitForTimeout(300);
+  check('edit loads the Poster headline on step 2', (await page.locator('#f-headline').inputValue()) === "You're invited");
+  check('edit loads the Poster size on step 2', (await page.locator('#preview-size-label').textContent()).includes('1080 × 1350'));
+  await page.click('.step-dot[data-step="1"]');
+  await page.waitForTimeout(300);
+  check('edit shows Poster selected on step 1 without a reload', await page.locator('[data-format="poster"].selected').isVisible());
+  check('edit clears the old Square selection on step 1', await page.locator('[data-format="image-square"].selected').count() === 0);
+  check('edit shows Event selected on step 1 without a reload', await page.locator('[data-template="event"].selected').isVisible());
+  check('edit clears the old Sale selection on step 1', await page.locator('[data-template="sale"].selected').count() === 0);
+
   // 18g. Sticky preview, measured for real: scroll 900px, the column must
   // sit at the 76px offset on steps 2 and 3 (the old suite only checked
   // the computed position, which passes even when sticky never engages).

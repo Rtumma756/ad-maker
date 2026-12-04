@@ -358,6 +358,12 @@
     state.step = n;
     $$('.step-dot').forEach((b) => b.classList.toggle('active', +b.dataset.step === n));
     $$('.step-pane').forEach((p) => p.classList.toggle('active', p.id === 'step-' + n));
+    // Step 1's highlight is rendered DOM, not live state: any draft swap
+    // (Edit, Start fresh, undo) must re-render it when step 1 is shown.
+    // gotoStep(1) is the single choke point — without this, editing a
+    // Poster ad from a Square draft left Square + Sale lit on step 1
+    // until a reload re-rendered it.
+    if (n === 1) renderStep1();
     if (n === 2) syncEditor();
     if (n === 3) syncFinal();
     window.scrollTo(0, 0);
