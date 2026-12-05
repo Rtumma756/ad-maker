@@ -1,5 +1,8 @@
-/* Make my ad — v1. Static, free, no sign-in, browser storage only.
-   Audio blobs + uploaded photos live in IndexedDB (never localStorage). */
+/* Make my ad — v1. Static, free, no sign-in.
+   Browser storage first (localStorage admaker-v1 + IndexedDB images/audio),
+   with an optional cloud backup of "My ads" in Supabase (see cloud.js).
+   The cloud is best-effort: every save/delete also works locally when
+   the cloud is missing, unreachable, or not set up yet. */
 (function () {
   'use strict';
   const L = window.AdLib;
@@ -1301,6 +1304,138 @@
   });
   $('#btn-export-mp4').addEventListener('click', () => exportVideo('video/mp4', 'mp4'));
 
+  /* ---------------- cloud backup (Supabase, optional) ---------------- */
+  // Device-id scoped, no sign-in. A sync code lets a second browser adopt
+  // this browser's device id. See cloud.js + supabase/admaker-schema.sql.
+  // The cloud never blocks the app: any failure here leaves the local
+  // copy as the source of truth.
+  var cloudSyncing = false;
+  function setCloudStatus() {
+    var el = $('#cloud-status');
+    if (!el) return;
+    var C = window.AdCloud;
+    if (!C || !C.configured) { el.textContent = 'Saved on this device only.'; return; }
+    if (C.status === 'setup') { el.textContent = 'Cloud backup: not set up yet — run the SQL in supabase/admaker-schema.sql.'; return; }
+    if (C.status === 'error') { el.textContent = 'Cloud backup: unreachable right now — your ads are still saved on this device.'; return; }
+    el.textContent = 'Cloud backup: on — your saved ads are stored in your cloud repo.';
+  }
+  async function initCloud() {
+    var C = window.AdCloud;
+    if (!C) { setCloudStatus(); return; }
+    var init = await C.init();
+    setCloudStatus();
+    if (!init.configured) return;
+    await syncFromCloud();
+    setCloudStatus();
+  }
+  async function syncFromCloud() {
+    var C = window.AdCloud;
+    if (!C || !C.configured || cloudSyncing) return;
+    cloudSyncing = true;
+    try {
+      var res = await C.listAds();
+      if (!res.ok) return; // setup_needed / unreachable — local still works
+      var byCloudId = {};
+      state.ads.forEach(function (a) { if (a.cloudId) byCloudId[a.cloudId] = a; });
+      for (var i = 0; i < res.rows.length; i++) {
+        var row = res.rows[i];
+        var existing = byCloudId[row.id];
+        var design = JSON.parse(JSON.stringify(row.design || {}));
+        var ad = existing || { id: 'cloud-' + row.id, cloudId: row.id, createdAt: new Date(row.created_at).getTime() || Date.now(), thumb: null };
+        ad.cloudImagePath = row.image_path || null;
+        if (row.image_path) {
+          var s = await C.signedUrl(row.image_path);
+          if (s.ok) {
+            try {
+              var blob = await (await fetch(s.url)).blob();
+              var dataUrl = await new Promise(function (resolve) {
+                var fr = new FileReader();
+                fr.onload = function () { resolve(fr.result); };
+                fr.onerror = function () { resolve(null); };
+                fr.readAsDataURL(blob);
+              });
+              if (dataUrl) {
+                var key = 'cloud-' + row.id;
+                await idbPut('images', key, dataUrl);
+                imageCache.delete(key);
+                design.imageKey = key;
+                ad.thumb = null; // re-rendered from the restored image
+              }
+            } catch (e) {}
+          }
+        }
+        ad.design = design;
+        if (!existing) state.ads.push(ad);
+      }
+      // Newest first, same order as the local list.
+      state.ads.sort(function (a, b) { return (b.createdAt || 0) - (a.createdAt || 0); });
+      saveState();
+      renderAdsList();
+      await migrateLocalAds();
+    } finally {
+      cloudSyncing = false;
+    }
+  }
+  // One-time upload of local ads that were saved before the cloud was
+  // on (or while it was unreachable). Seed demo ads are never uploaded.
+  async function migrateLocalAds() {
+    var C = window.AdCloud;
+    if (!C || !C.configured) return;
+    for (var i = 0; i < state.ads.length; i++) {
+      var ad = state.ads[i];
+      if (ad.cloudId || !ad.design || C.Pure.isSeedId(ad.id)) continue;
+      var dataUrl = null;
+      if (ad.design.imageKey) {
+        try { dataUrl = await idbGet('images', ad.design.imageKey); } catch (e) { dataUrl = null; }
+      }
+      var res = await C.saveAd(ad, dataUrl);
+      if (res.ok) {
+        ad.cloudId = res.cloudId;
+        ad.cloudImagePath = res.imagePath || ad.cloudImagePath || null;
+      }
+    }
+    saveState();
+  }
+  function bindSyncUi() {
+    var showBtn = $('#btn-sync-show');
+    var enterBtn = $('#btn-sync-enter');
+    var codeBtn = $('#btn-sync-code');
+    var codeInput = $('#sync-code-input');
+    var codeOut = $('#sync-code-out');
+    if (!showBtn) return;
+    showBtn.addEventListener('click', async function () {
+      var C = window.AdCloud;
+      if (!C || !C.configured) { codeOut.textContent = 'Cloud backup is not on yet.'; return; }
+      codeOut.textContent = 'Making a code…';
+      var res = await C.createSyncCode();
+      codeOut.textContent = res.ok
+        ? 'On your other device, open Ad Maker → My ads → Enter sync code, and type ' + res.code + ' (expires in 10 minutes).'
+        : 'Couldn’t make a code right now — try again in a moment.';
+    });
+    enterBtn.addEventListener('click', function () {
+      codeInput.hidden = !codeInput.hidden;
+      codeBtn.hidden = codeInput.hidden;
+      if (!codeInput.hidden) codeInput.focus();
+    });
+    codeBtn.addEventListener('click', async function () {
+      var C = window.AdCloud;
+      if (!C || !C.configured) { codeOut.textContent = 'Cloud backup is not on yet.'; return; }
+      codeOut.textContent = 'Checking the code…';
+      var res = await C.redeemSyncCode(codeInput.value);
+      if (!res.ok) {
+        codeOut.textContent = res.error === 'not_found' ? 'That code wasn’t found — check the letters and try again.'
+          : res.error === 'already_used' ? 'That code was already used — make a fresh one on the other device.'
+          : res.error === 'expired' ? 'That code expired — make a fresh one on the other device.'
+          : 'Couldn’t use that code right now — try again in a moment.';
+        return;
+      }
+      codeOut.textContent = 'Synced — loading your ads from the cloud…';
+      await syncFromCloud();
+      codeOut.textContent = 'Synced — your ads from the other device are now in My ads.';
+      setCloudStatus();
+    });
+  }
+
   /* ---------------- my ads ---------------- */
   // renderAdsList is async (thumbnails) and is called from boot + showView —
   // a run token drops superseded runs so two overlapping renders can't
@@ -1347,8 +1482,13 @@
       state.ads.unshift(copy); saveState(); renderAdsList();
     }));
     $$('#ads-list [data-del]').forEach((b) => b.addEventListener('click', () => {
+      var removed = state.ads.find((a) => a.id === b.dataset.del);
       state.ads = state.ads.filter((a) => a.id !== b.dataset.del);
       saveState(); renderAdsList();
+      // Cloud delete is best-effort; the local delete already happened.
+      if (removed && removed.cloudId && window.AdCloud && window.AdCloud.configured) {
+        window.AdCloud.deleteAd(removed.cloudId, removed.cloudImagePath).catch(function () {});
+      }
     }));
   }
   function escapeHtml(s) {
@@ -1358,16 +1498,35 @@
     const d = JSON.parse(JSON.stringify(state.draft));
     let thumb = null;
     try { thumb = await renderThumb(d); } catch (e) {}
+    let ad;
     if (state.editingId) {
-      const ad = state.ads.find((a) => a.id === state.editingId);
+      ad = state.ads.find((a) => a.id === state.editingId);
       if (ad) { ad.design = d; ad.thumb = thumb; }
       state.editingId = null;
     } else {
-      state.ads.unshift({ id: 'ad-' + Date.now(), design: d, createdAt: Date.now(), thumb });
+      ad = { id: 'ad-' + Date.now(), design: d, createdAt: Date.now(), thumb };
+      state.ads.unshift(ad);
     }
     saveState();
     $('#export-status').textContent = 'Saved to My ads.';
     renderAdsList();
+    // Cloud backup, best-effort: the local save above already succeeded.
+    if (ad) {
+      var C = window.AdCloud;
+      if (C && C.configured && !C.Pure.isSeedId(ad.id)) {
+        var dataUrl = null;
+        if (d.imageKey) { try { dataUrl = await idbGet('images', d.imageKey); } catch (e) {} }
+        var res = await C.saveAd(ad, dataUrl);
+        if (res.ok) {
+          ad.cloudId = res.cloudId;
+          ad.cloudImagePath = res.imagePath || ad.cloudImagePath || null;
+          saveState();
+          $('#export-status').textContent = 'Saved to My ads — backed up to your cloud repo.';
+        } else if (C.status === 'setup') {
+          setCloudStatus();
+        }
+      }
+    }
   });
   // Reset demo: two-tap inline confirm (no native confirm() — it gets auto-dismissed in embedded browsers).
   let resetArmed = null;
@@ -1380,6 +1539,8 @@
     }
     clearTimeout(resetArmed); resetArmed = null;
     btn.classList.remove('armed'); btn.textContent = 'Reset demo';
+    // Local reset only: the cloud repo and this browser's device id are
+    // untouched, so a reset never deletes ads saved to the cloud.
     try { localStorage.removeItem(LS_KEY); } catch (e) {}
     await idbClear('images').catch(() => {});
     await idbClear('audio').catch(() => {});
@@ -1423,4 +1584,6 @@
   updateDraftSaved();
   drawHowto();
   showView('home');
+  bindSyncUi();
+  initCloud(); // best-effort: local works fine when the cloud is off
 })();

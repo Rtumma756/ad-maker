@@ -1,6 +1,7 @@
 /* AdMaker node regression — pure-logic checks on lib.js.
    Run: node tests/regression.mjs  (exit 0 = green) */
 import AdLib from '../lib.js';
+import { Pure as CloudPure } from '../cloud.js';
 
 let failures = 0, count = 0;
 function check(name, ok, extra = '') {
@@ -294,6 +295,25 @@ const kfSlow = AdLib.videoKeyframes(15, { speed: 0.5 });
 const kfFast = AdLib.videoKeyframes(15, { speed: 1 });
 check('0.5x motion speed stretches entrances vs 1x', kfSlow.headlineDone > kfFast.headlineDone && kfSlow.ctaDone >= kfFast.ctaDone);
 check('2x motion speed compresses entrances vs 1x', AdLib.videoKeyframes(15, { speed: 2 }).headlineDone < kfFast.headlineDone);
+
+// Cloud store (cloud.js) — pure helpers only; the networked client is
+// covered by the e2e fallback checks (local-only when /api/config 404s).
+check('sync code is 8 chars from the unambiguous alphabet',
+  /^[ABCDEFGHJKMNPQRSTUVWXYZ23456789]{8}$/.test(CloudPure.makeCode()));
+const codes = new Set(Array.from({ length: 200 }, () => CloudPure.makeCode()));
+check('sync codes vary (200 draws, no repeats of the same code twice in a row)',
+  codes.size > 190);
+check('storage path is <device>/<ad>.<ext>',
+  CloudPure.storagePath('dev-abc', 'ad-123', 'jpg') === 'dev-abc/ad-123.jpg'
+  && CloudPure.storagePath('dev-abc', 'ad-123', 'png') === 'dev-abc/ad-123.png');
+check('seed ids are recognised, real ads are not',
+  CloudPure.isSeedId('seed-1') && !CloudPure.isSeedId('ad-123') && !CloudPure.isSeedId('cloud-abc'));
+check('image ext/mime parsed from data URL',
+  CloudPure.extFromDataUrl('data:image/png;base64,AAA') === 'png'
+  && CloudPure.extFromDataUrl('data:image/jpeg;base64,AAA') === 'jpg'
+  && CloudPure.extFromDataUrl('data:image/webp;base64,AAA') === 'webp'
+  && CloudPure.mimeFromDataUrl('data:image/png;base64,AAA') === 'image/png'
+  && CloudPure.extFromDataUrl('garbage') === 'jpg');
 
 console.log(`\n${count - failures}/${count} passed`);
 process.exit(failures ? 1 : 0);

@@ -246,9 +246,52 @@ untested live flow is unfinished work.
     ad from a Square draft, go to step 1, assert Poster + Event
     selected and Square + Sale cleared, no reload.
 
+## Cloud store, Dec 5 — "My ads" survives across browsers/devices
+
+Same Supabase project as Accounting & Payroll (free tier, no card).
+Schema + bucket + RLS in `supabase/admaker-schema.sql` — the user runs
+it once in the Supabase Dashboard SQL Editor; nothing is auto-applied.
+Env vars on the ad-maker Vercel project: `NEXT_PUBLIC_SUPABASE_URL`,
+`NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` (public by design, served to the
+browser by `GET /api/config`).
+
+46. **Save to My ads also backs up to the cloud:** design JSON goes to
+    table `admaker_ads`, image bytes to the private `admaker-images`
+    bucket (`<device-id>/<ad-id>.jpg`); the row holds only the storage
+    path, never a data URL. The status line says "Saved to My ads —
+    backed up to your cloud repo." when the backup lands.
+47. **Cloud ads load back into My ads:** on boot the app lists the
+    device's cloud rows, downloads each image via a 1-hour signed URL
+    into IndexedDB under `cloud-<uuid>`, and renders it with the same
+    preview/thumbnail path as a local ad. Local ads saved before the
+    cloud was on are migrated once (seed demo ads are never uploaded).
+48. **Local-first, always:** if Supabase is unconfigured, unreachable,
+    or the tables don't exist yet, the app works exactly as before on
+    browser storage — status reads "Saved on this device only.", saves
+    never claim a cloud backup, and no error is thrown. (E2E pins this
+    with the local server 404ing every `/api` call.)
+49. **Sync code for a second browser/device:** My ads → "Sync to
+    another device" makes an 8-char code (10-minute life, single use,
+    `admaker_sync_codes`); the other browser enters it under "Enter
+    sync code" and adopts the first browser's device id, then loads
+    the same ads. Ads made on the second browser before syncing stay
+    on that browser only.
+50. **Device-id scoping, honestly not auth:** RLS compares the
+    `x-device-id` header with each row's `device_id` (and the first
+    path segment for bucket objects), so browsers stay separate and
+    private. The device id is a random unguessable UUID, but anyone
+    who learns one could read that browser's ads — true per-user
+    privacy needs Supabase Auth (Google/email sign-in), which is the
+    documented next step, not built in this round.
+51. **Reset demo never touches the cloud:** it clears local storage +
+    IndexedDB only; the cloud repo and the device id survive a reset.
+52. **No billing, no paid tier:** Supabase free tier only. The only
+    spend in the app remains FLUX images at $0.0075 each from the
+    OpenRouter credit.
+
 ## Regression gate
 
-- `node tests/regression.mjs` — 198 pure-logic checks (formats, templates,
+- `node tests/regression.mjs` — 203 pure-logic checks (formats, templates,
   prompt/aspect/voice-script helpers, validation, clock, keyframes,
   fitLines/wrapLines, voiceScriptKey, swipeDirection, isDragEndClick,
   per-template voice-script derivation — the placeholder's source — plus
@@ -258,8 +301,9 @@ untested live flow is unfinished work.
   light-gradient shadow, layout-zone safe areas for all formats ×
   layouts, new draft defaults; plus the fix round: prompt/style/preset
   as draft fields, history serialize/restore, motion-speed keyframe
-  stretching).
-- `node tests/e2e.spec.mjs` — 156 headless-Chromium checks at 390px (full
+  stretching; plus the Dec 5 cloud round: sync-code shape/uniqueness,
+  storage paths, seed-id detection, data-URL ext/mime parsing).
+- `node tests/e2e.spec.mjs` — 160 headless-Chromium checks at 390px (full
   user flows incl. video export with audio, PNG sizes, AI fallbacks, swipe
   mouse + touch, subtext differentials, voice-script carry-over, 1280px
   outside-column drags, export-status clearing, voiceover-placeholder
@@ -277,7 +321,9 @@ untested live flow is unfinished work.
   highlight immediately (Square selected, Video cleared, no reload);
   plus the Edit-ad fix: editing a saved Poster ad from a Square draft
   shows Poster + Event selected on step 1, Square + Sale cleared, no
-  reload.
+  reload; plus the Dec 5 cloud round: with /api 404ing, the cloud
+  status reads local-only, the sync buttons render, the cloud client
+  stays unconfigured, and a save never claims a cloud backup.
 - `node tests/smoke-live.mjs` — live production checks (homepage + assets
   200, API routes answer 405 on GET and 400 validation errors on empty
   bodies — no real model calls burned).

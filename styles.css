@@ -105,6 +105,12 @@ button { font: inherit; cursor: pointer; border: none; }
 .howto-cap { color: var(--muted); font-size: 13px; margin-top: 8px; }
 
 .section-head { display: flex; justify-content: space-between; align-items: center; margin-top: 10px; }
+.sync-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 8px 0 2px; }
+.sync-input {
+  width: 110px; padding: 7px 10px; font-size: 15px; font-weight: 800;
+  letter-spacing: 2px; text-transform: uppercase; text-align: center;
+  background: var(--surface2); border: 1px solid var(--line); border-radius: 9px; color: var(--text);
+}
 .ads-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
 .ad-card {
   display: flex; gap: 12px; align-items: center; background: var(--surface);

@@ -145,6 +145,17 @@ try {
   check('3 seeded ads', (await page.locator('#ads-list .ad-card').count()) === 3);
   check('ads badge shows 3', (await page.locator('#ads-count').textContent()) === '3');
 
+  // 1b. Cloud backup degrades to local-only when /api/config is absent
+  // (this local server 404s every /api call, like an unconfigured deploy).
+  check('cloud status shows local-only when unconfigured',
+    (await page.locator('#cloud-status').textContent()).includes('Saved on this device only.'));
+  check('sync buttons present', await page.locator('#btn-sync-show').isVisible() && await page.locator('#btn-sync-enter').isVisible());
+  check('cloud client loads but stays unconfigured without /api/config',
+    await page.evaluate(async () => {
+      await new Promise((r) => setTimeout(r, 1600)); // past the 1200ms /api 404 delay
+      return !!window.AdCloud && window.AdCloud.configured === false;
+    }));
+
   // 2. Start -> step 1: 6 formats, 6 templates
   await page.click('#btn-start');
   check('step 1 active', await page.locator('#step-1.active').isVisible());
@@ -443,6 +454,8 @@ try {
   await page.click('#btn-save-ad');
   await page.waitForTimeout(300);
   check('save sets status', (await page.locator('#export-status').textContent()).includes('Saved to My ads'));
+  check('save status does not claim cloud backup when unconfigured',
+    !(await page.locator('#export-status').textContent()).includes('cloud repo'));
   await page.click('#btn-my-ads');
   await page.click('#btn-start');
   await page.click('[data-goto="2"]');

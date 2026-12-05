@@ -41,6 +41,14 @@
         <h2>My ads</h2>
         <button id="btn-reset-demo" class="ghost-btn small" type="button">Reset demo</button>
       </div>
+      <p id="cloud-status" class="muted small">Saved on this device only.</p>
+      <div class="sync-row">
+        <button id="btn-sync-show" class="ghost-btn small" type="button">Sync to another device</button>
+        <button id="btn-sync-enter" class="ghost-btn small" type="button">Enter sync code</button>
+        <input id="sync-code-input" class="sync-input" type="text" inputmode="text" autocomplete="off" maxlength="8" placeholder="CODE" hidden>
+        <button id="btn-sync-code" class="primary-btn small" type="button" hidden>Use code</button>
+      </div>
+      <p id="sync-code-out" class="muted small" aria-live="polite"></p>
       <p id="my-ads-empty" class="muted">No ads yet — start one above.</p>
       <ul id="ads-list" class="ads-list"></ul>
     </section>
@@ -264,6 +272,7 @@
 </div>
 
 <script src="lib.js"></script>
+<script src="cloud.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
