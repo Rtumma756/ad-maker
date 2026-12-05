@@ -156,6 +156,26 @@ try {
       return !!window.AdCloud && window.AdCloud.configured === false;
     }));
 
+  // 1c. Account area degrades cleanly when unconfigured: signed-out
+  // form renders, Google button stays hidden (no provider probe runs
+  // without the cloud), and the magic-link button explains instead of
+  // throwing or pretending to send.
+  check('account box renders signed-out when unconfigured',
+    await page.locator('#account-signed-out').isVisible()
+    && await page.locator('#account-signed-in').isHidden()
+    && await page.locator('#auth-email').isVisible()
+    && await page.locator('#btn-magic-link').isVisible());
+  check('Google button hidden until a live probe says the provider is on',
+    await page.locator('#btn-google').isHidden());
+  await page.fill('#auth-email', 'not-an-email');
+  await page.click('#btn-magic-link');
+  check('magic link with a bad email says so (no throw)',
+    (await page.locator('#auth-note').textContent()).includes('valid email'));
+  await page.fill('#auth-email', 'test@example.com');
+  await page.click('#btn-magic-link');
+  check('magic link when unconfigured says sign-in needs setup',
+    (await page.locator('#auth-note').textContent()).includes('needs the cloud set up'));
+
   // 2. Start -> step 1: 6 formats, 6 templates
   await page.click('#btn-start');
   check('step 1 active', await page.locator('#step-1.active').isVisible());

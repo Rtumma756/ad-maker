@@ -14,16 +14,22 @@
 --                                 sign-in)
 --   * Storage bucket admaker-images (PRIVATE) + storage policies
 --
--- Identity: Ad Maker has no sign-in. Each browser gets a random device
--- id (stored in its own localStorage + IndexedDB). The app sends it as
--- the `x-device-id` header on every Supabase call, and the RLS policies
--- below only allow rows/objects whose device_id matches that header.
--- That keeps browsers separate and private, but it is NOT real auth:
--- anyone who learns a device id could read that browser's ads. The
--- device id is a random unguessable UUID, and true per-user privacy
--- needs Supabase Auth (the documented next step). Never put the
--- service_role key in the app — the publishable key + RLS is the whole
--- access model.
+-- Identity: two tracks, both enforced by RLS.
+--   * Signed in (Supabase Auth — email magic link, or Google if the
+--     provider is enabled on this project): rows carry user_id =
+--     auth.uid(). Those rows are account-only — only that user can
+--     read/write them, on ANY device. Signing in adopts this browser's
+--     unsigned rows: user_id is set and device_id cleared, so they
+--     become account-only too.
+--   * Not signed in: each browser keeps its random device id (stored
+--     in its own localStorage + IndexedDB), sent as the `x-device-id`
+--     header. Rows with user_id NULL and a matching device_id are
+--     that browser's. Sync codes link two unsigned browsers by
+--     adopting a device id.
+-- The device id is a random unguessable UUID, but it is not real
+-- auth — it only scopes unsigned browsers. Never put the service_role
+-- key in the app — the publishable key + RLS is the whole access
+-- model.
 --
 -- Env vars the Vercel deploy needs (already set on the ad-maker project):
 --   NEXT_PUBLIC_SUPABASE_URL
@@ -35,7 +41,10 @@ create extension if not exists pgcrypto;
 -- ---------- saved ads ----------
 create table if not exists public.admaker_ads (
   id uuid primary key default gen_random_uuid(),
-  device_id text not null,
+  -- Nullable on purpose: signing in adopts a device row by setting
+  -- user_id and clearing device_id (see the "adopt" policy below),
+  -- so adopted rows carry no device id at all.
+  device_id text,
   design jsonb not null,
   image_path text,
   created_at timestamptz not null default now(),
@@ -43,6 +52,17 @@ create table if not exists public.admaker_ads (
 );
 create index if not exists admaker_ads_device_idx
   on public.admaker_ads (device_id, created_at desc);
+
+-- Account ownership (Supabase Auth). Unsigned rows keep user_id NULL
+-- and are scoped by device_id; signing in adopts them (see the
+-- "adopt" update policy below).
+alter table public.admaker_ads
+  add column if not exists user_id uuid references auth.users (id) on delete cascade;
+-- Adoption clears device_id, so it must be nullable even if the table
+-- was created by an earlier run of this file (when it was NOT NULL).
+alter table public.admaker_ads alter column device_id drop not null;
+create index if not exists admaker_ads_user_idx
+  on public.admaker_ads (user_id, created_at desc);
 
 -- ---------- sync codes (cross-device, no sign-in) ----------
 -- A browser creates a code for its own device id; a second browser
@@ -60,33 +80,75 @@ create index if not exists admaker_sync_codes_device_idx
   on public.admaker_sync_codes (device_id, created_at desc);
 
 -- =====================================================================
--- Row-level security: a browser only ever sees its own rows.
+-- Row-level security: a browser only ever sees its own rows, and an
+-- account only ever sees its own rows.
 -- PostgREST and the Storage API both expose the request headers as
--- JSON in `request.headers`, so the policies compare the device id the
--- app sent (header `x-device-id`) with the row's device_id.
+-- JSON in `request.headers`, so the device policies compare the device
+-- id the app sent (header `x-device-id`) with the row's device_id.
+-- The account policies compare auth.uid() — the signed-in user's id
+-- from their session token — with the row's user_id.
+-- Two tracks, one table:
+--   * account rows (user_id set): only that user, any device.
+--   * device rows (user_id NULL): only the browser that sent the
+--     matching device id. Signing in adopts them: the "adopt" update
+--     policy below lets a signed-in browser stamp its user_id onto
+--     its own device rows and clear device_id, making them
+--     account-only. After adoption the device policies no longer
+--     match those rows.
 -- =====================================================================
 alter table public.admaker_ads enable row level security;
 alter table public.admaker_sync_codes enable row level security;
 
-drop policy if exists "admaker_ads own select" on public.admaker_ads;
-create policy "admaker_ads own select" on public.admaker_ads
+drop policy if exists "admaker_ads account select" on public.admaker_ads;
+create policy "admaker_ads account select" on public.admaker_ads
+  for select using (auth.uid() = user_id);
+drop policy if exists "admaker_ads device select" on public.admaker_ads;
+create policy "admaker_ads device select" on public.admaker_ads
   for select using (
-    device_id = (current_setting('request.headers', true)::jsonb ->> 'x-device-id')
+    user_id is null
+    and device_id = (current_setting('request.headers', true)::jsonb ->> 'x-device-id')
   );
-drop policy if exists "admaker_ads own insert" on public.admaker_ads;
-create policy "admaker_ads own insert" on public.admaker_ads
+drop policy if exists "admaker_ads account insert" on public.admaker_ads;
+create policy "admaker_ads account insert" on public.admaker_ads
+  for insert with check (user_id = auth.uid());
+drop policy if exists "admaker_ads device insert" on public.admaker_ads;
+create policy "admaker_ads device insert" on public.admaker_ads
   for insert with check (
-    device_id = (current_setting('request.headers', true)::jsonb ->> 'x-device-id')
+    user_id is null
+    and device_id = (current_setting('request.headers', true)::jsonb ->> 'x-device-id')
   );
-drop policy if exists "admaker_ads own update" on public.admaker_ads;
-create policy "admaker_ads own update" on public.admaker_ads
+drop policy if exists "admaker_ads account update" on public.admaker_ads;
+create policy "admaker_ads account update" on public.admaker_ads
   for update
-  using (device_id = (current_setting('request.headers', true)::jsonb ->> 'x-device-id'))
-  with check (device_id = (current_setting('request.headers', true)::jsonb ->> 'x-device-id'));
-drop policy if exists "admaker_ads own delete" on public.admaker_ads;
-create policy "admaker_ads own delete" on public.admaker_ads
+  using (auth.uid() = user_id)
+  with check (user_id = auth.uid());
+drop policy if exists "admaker_ads device update" on public.admaker_ads;
+create policy "admaker_ads device update" on public.admaker_ads
+  for update
+  using (
+    user_id is null
+    and device_id = (current_setting('request.headers', true)::jsonb ->> 'x-device-id')
+  )
+  with check (
+    user_id is null
+    and device_id = (current_setting('request.headers', true)::jsonb ->> 'x-device-id')
+  );
+drop policy if exists "admaker_ads adopt device rows" on public.admaker_ads;
+create policy "admaker_ads adopt device rows" on public.admaker_ads
+  for update
+  using (
+    user_id is null
+    and device_id = (current_setting('request.headers', true)::jsonb ->> 'x-device-id')
+  )
+  with check (user_id = auth.uid() and device_id is null);
+drop policy if exists "admaker_ads account delete" on public.admaker_ads;
+create policy "admaker_ads account delete" on public.admaker_ads
+  for delete using (auth.uid() = user_id);
+drop policy if exists "admaker_ads device delete" on public.admaker_ads;
+create policy "admaker_ads device delete" on public.admaker_ads
   for delete using (
-    device_id = (current_setting('request.headers', true)::jsonb ->> 'x-device-id')
+    user_id is null
+    and device_id = (current_setting('request.headers', true)::jsonb ->> 'x-device-id')
   );
 
 -- Sync codes: anyone may READ a code (that is how redemption works —
@@ -117,10 +179,11 @@ grant select, insert, update, delete
 
 -- =====================================================================
 -- Storage: `admaker-images` bucket (PRIVATE).
--- Files live at <device-id>/<ad-uuid>.jpg — the first path segment is
--- the device id, and the policies below only allow the browser that
--- sent that device id to read/write its own prefix. The app reads
--- images back through time-limited signed URLs (1 hour).
+-- Files live at <owner>/<ad-uuid>.jpg, where <owner> is the signed-in
+-- user's id for account ads or the device id for unsigned ads. The
+-- policies below allow the browser that sent that device id OR the
+-- signed-in user whose id matches the first path segment. The app
+-- reads images back through time-limited signed URLs (1 hour).
 -- If the storage policies ever reject a valid request, the fallback is
 -- to make this bucket public (paths are unguessable UUIDs) — do not
 -- widen the table policies instead.
@@ -133,30 +196,42 @@ drop policy if exists "admaker-images owner read" on storage.objects;
 create policy "admaker-images owner read" on storage.objects
   for select using (
     bucket_id = 'admaker-images'
-    and (string_to_array(name, '/'))[1] =
+    and (
+      (string_to_array(name, '/'))[1] =
         (current_setting('request.headers', true)::jsonb ->> 'x-device-id')
+      or (string_to_array(name, '/'))[1] = auth.uid()::text
+    )
   );
 
 drop policy if exists "admaker-images owner write" on storage.objects;
 create policy "admaker-images owner write" on storage.objects
   for insert with check (
     bucket_id = 'admaker-images'
-    and (string_to_array(name, '/'))[1] =
+    and (
+      (string_to_array(name, '/'))[1] =
         (current_setting('request.headers', true)::jsonb ->> 'x-device-id')
+      or (string_to_array(name, '/'))[1] = auth.uid()::text
+    )
   );
 
 drop policy if exists "admaker-images owner update" on storage.objects;
 create policy "admaker-images owner update" on storage.objects
   for update using (
     bucket_id = 'admaker-images'
-    and (string_to_array(name, '/'))[1] =
+    and (
+      (string_to_array(name, '/'))[1] =
         (current_setting('request.headers', true)::jsonb ->> 'x-device-id')
+      or (string_to_array(name, '/'))[1] = auth.uid()::text
+    )
   );
 
 drop policy if exists "admaker-images owner delete" on storage.objects;
 create policy "admaker-images owner delete" on storage.objects
   for delete using (
     bucket_id = 'admaker-images'
-    and (string_to_array(name, '/'))[1] =
+    and (
+      (string_to_array(name, '/'))[1] =
         (current_setting('request.headers', true)::jsonb ->> 'x-device-id')
+      or (string_to_array(name, '/'))[1] = auth.uid()::text
+    )
   );

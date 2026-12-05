@@ -315,5 +315,36 @@ check('image ext/mime parsed from data URL',
   && CloudPure.mimeFromDataUrl('data:image/png;base64,AAA') === 'image/png'
   && CloudPure.extFromDataUrl('garbage') === 'jpg');
 
+// Auth (cloud.js) — pure helpers only; the networked client is covered
+// by the e2e checks (account box renders, magic link degrades cleanly
+// when /api/config 404s).
+check('email validation for the magic-link field',
+  CloudPure.isValidEmail('rakesh@example.com')
+  && CloudPure.isValidEmail('a.b+tag@sub.domain.co')
+  && !CloudPure.isValidEmail('not-an-email')
+  && !CloudPure.isValidEmail('a@b')
+  && !CloudPure.isValidEmail('')
+  && !CloudPure.isValidEmail(null));
+check('storage owner prefix is the account id when signed in, device id when not',
+  CloudPure.ownerPrefix({ id: 'user-123' }, 'dev-abc') === 'user-123'
+  && CloudPure.ownerPrefix(null, 'dev-abc') === 'dev-abc'
+  && CloudPure.ownerPrefix(undefined, 'dev-abc') === 'dev-abc');
+check('PKCE verifier is 64 chars from the unreserved alphabet',
+  /^[A-Za-z0-9\-._~]{64}$/.test(CloudPure.pkceVerifier()));
+check('base64url strips padding and swaps + /',
+  CloudPure.base64url(new Uint8Array([104, 101, 108, 108, 111])) === 'aGVsbG8'
+  && CloudPure.base64url(new Uint8Array([255, 255, 255])) === '____'
+  && CloudPure.base64url(new Uint8Array([251, 255])) === '-_8');
+check('auth URL cleaning strips magic-link params and keeps the rest',
+  CloudPure.cleanAuthUrl('https://ad-maker-rtumma756.vercel.app/?code=abc123')
+    === 'https://ad-maker-rtumma756.vercel.app/'
+  && CloudPure.cleanAuthUrl('https://ad-maker-rtumma756.vercel.app/?code=abc#access_token=xyz')
+    === 'https://ad-maker-rtumma756.vercel.app/'
+  && CloudPure.cleanAuthUrl('https://ad-maker-rtumma756.vercel.app/?foo=bar')
+    === 'https://ad-maker-rtumma756.vercel.app/?foo=bar'
+  && CloudPure.hasAuthParams('https://x/?code=abc')
+  && CloudPure.hasAuthParams('https://x/#access_token=abc')
+  && !CloudPure.hasAuthParams('https://x/?foo=bar'));
+
 console.log(`\n${count - failures}/${count} passed`);
 process.exit(failures ? 1 : 0);

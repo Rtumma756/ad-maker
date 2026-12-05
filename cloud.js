@@ -1,11 +1,16 @@
 /* AdMaker cloud store — Supabase (same project as Accounting & Payroll).
-   Zero deps, fetch only. No sign-in: each browser has a random device
-   id, sent as the `x-device-id` header; the RLS policies in
-   supabase/admaker-schema.sql only allow rows/objects whose device_id
-   matches that header. Device-id scoping keeps browsers separate, but
-   it is NOT real auth — true per-user privacy needs Supabase Auth
-   (the documented next step). The device id is a random unguessable
-   UUID; the publishable key alone opens nothing without it.
+   Zero deps except the official Supabase JS client (loaded from a CDN
+   in index.html — the 223KB bundle is too big to ship in the deploy,
+   and auth needs it for the magic-link / OAuth flows; if it fails to
+   load, sign-in is simply unavailable and the app keeps working).
+   Identity, two tracks:
+   * Signed in (Supabase Auth): rows carry user_id = auth.uid(), the
+     session token goes in the Authorization header, and RLS lets only
+     that user read/write their rows on ANY device. Signing in adopts
+     this browser's unsigned rows (user_id set, device_id cleared).
+   * Not signed in: each browser has a random device id, sent as the
+     `x-device-id` header; RLS only allows rows whose device_id matches
+     and whose user_id is NULL. Sync codes link two unsigned browsers.
    Every method fails soft ({ ok:false, error }) — the app always keeps
    working on browser storage when the cloud is missing, unreachable,
    or not set up yet. Images are files in the private `admaker-images`
@@ -17,6 +22,12 @@
   var CLOUD_DB = 'admaker-cloud-db';
   var SYNC_CODE_TTL_MS = 10 * 60 * 1000; // codes live 10 minutes
   var SYNC_CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'; // no 0/O/1/I/l
+  var APP_URL = 'https://ad-maker-rtumma756.vercel.app/';
+  // The magic-link / OAuth redirect is pinned to the live app, like the
+  // Accounting app does — without it Supabase falls back to the
+  // project's Site URL, which was never set, and links land on
+  // localhost instead.
+  var PKCE_VERIFIER_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~';
 
   /* ---- pure helpers (also unit-tested in node) ---- */
   function makeCode(random) {
@@ -40,8 +51,45 @@
     var m = /^data:(image\/[a-z]+);/i.exec(dataUrl || '');
     return m ? m[1].toLowerCase() : 'image/jpeg';
   }
+  function isValidEmail(s) {
+    return typeof s === 'string' && /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(s.trim());
+  }
+  // Storage owner prefix: the account id when signed in, the device id
+  // when not. Images for account ads live under <user-id>/, unsigned
+  // ones under <device-id>/ — the bucket policies allow either.
+  function ownerPrefix(user, deviceId) {
+    return (user && user.id) ? user.id : deviceId;
+  }
+  function pkceVerifier(random) {
+    var rand = random || Math.random;
+    var out = '';
+    for (var i = 0; i < 64; i++) out += PKCE_VERIFIER_ALPHABET[Math.floor(rand() * PKCE_VERIFIER_ALPHABET.length)];
+    return out;
+  }
+  function base64url(bytes) {
+    var bin = '';
+    for (var i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+    var b64 = (typeof btoa !== 'undefined') ? btoa(bin) : Buffer.from(bin, 'binary').toString('base64');
+    return b64.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  }
+  // Strip the auth params Supabase leaves in the URL after a magic-link
+  // / OAuth landing (code, tokens) so a reload does not re-process them.
+  // Only called when such params are present; other params are kept.
+  function cleanAuthUrl(href) {
+    try {
+      var u = new URL(href);
+      var authKeys = ['code', 'access_token', 'refresh_token', 'token_hash', 'type', 'expires_in', 'expires_at', 'token_type'];
+      var touched = false;
+      authKeys.forEach(function (k) { if (u.searchParams.has(k)) { u.searchParams.delete(k); touched = true; } });
+      if (u.hash && /(^|[#&])access_token=/.test(u.hash)) { u.hash = ''; touched = true; }
+      return touched ? u.toString() : href;
+    } catch (e) { return href; }
+  }
+  function hasAuthParams(href) {
+    return /[?#](code|access_token|token_hash)=/.test(href || '');
+  }
 
-  var Pure = { makeCode: makeCode, storagePath: storagePath, isSeedId: isSeedId, extFromDataUrl: extFromDataUrl, mimeFromDataUrl: mimeFromDataUrl };
+  var Pure = { makeCode: makeCode, storagePath: storagePath, isSeedId: isSeedId, extFromDataUrl: extFromDataUrl, mimeFromDataUrl: mimeFromDataUrl, isValidEmail: isValidEmail, ownerPrefix: ownerPrefix, pkceVerifier: pkceVerifier, base64url: base64url, cleanAuthUrl: cleanAuthUrl, hasAuthParams: hasAuthParams };
 
   /* ---- device id: localStorage + IndexedDB mirror (separate DB, so
      it can never clash with the app's admaker-db v1) ---- */
@@ -91,6 +139,15 @@
     url: '',
     key: '',
     deviceId: '',
+    // Auth (Supabase Auth, via the CDN client in index.html).
+    authClient: null,
+    authReady: false,
+    authError: null,
+    user: null, // { id, email } when signed in, else null
+    accessToken: '',
+    googleAvailable: null, // true | false | null (unknown / not probed)
+    onSignIn: null, // app wires: adopt + reload cloud ads
+    onSignOut: null, // app wires: re-render account area + status
 
     init: async function () {
       try {
@@ -140,7 +197,10 @@
     headers: function (extra) {
       var h = {
         apikey: this.key,
-        Authorization: 'Bearer ' + this.key,
+        // Signed in: the session token, so RLS sees auth.uid(). Not
+        // signed in: the publishable key, so only the device-id
+        // policies can match.
+        Authorization: 'Bearer ' + (this.accessToken || this.key),
         'x-device-id': this.deviceId,
       };
       if (extra) for (var k in extra) h[k] = extra[k];
@@ -149,14 +209,158 @@
 
     rest: function (path) { return this.url + '/rest/v1' + path; },
 
-    /* One list call: the app merges these rows into My ads. */
+    /* ---- Supabase Auth ---- */
+    setUser: function (user, accessToken) {
+      this.user = user || null;
+      this.accessToken = accessToken || '';
+    },
+
+    // Call after init(). Restores the session (the client persists it
+    // in localStorage), subscribes to sign-in/out, and cleans the
+    // magic-link params out of the URL once the session is read.
+    initAuth: async function () {
+      if (!this.configured) return { signedIn: false };
+      if (typeof window === 'undefined' || !window.supabase || !window.supabase.createClient) {
+        this.authReady = false;
+        this.authError = 'library_missing';
+        return { signedIn: false };
+      }
+      try {
+        this.authClient = window.supabase.createClient(this.url, this.key, {
+          auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true },
+        });
+        var self = this;
+        var sess = await this.authClient.auth.getSession();
+        var session = sess && sess.data ? sess.data.session : null;
+        this.setUser(session ? session.user : null, session ? session.access_token : '');
+        if (typeof window !== 'undefined' && hasAuthParams(window.location.href)) {
+          try { window.history.replaceState(null, '', cleanAuthUrl(window.location.href)); } catch (e) {}
+        }
+        this.authClient.auth.onAuthStateChange(function (event, s) {
+          var u = s ? s.user : null;
+          self.setUser(u, s ? s.access_token : '');
+          if (event === 'SIGNED_IN' && u && self.onSignIn) self.onSignIn(u);
+          if (event === 'SIGNED_OUT' && self.onSignOut) self.onSignOut();
+        });
+        this.authReady = true;
+        return { signedIn: !!this.user };
+      } catch (e) {
+        this.authReady = false;
+        this.authError = 'init_failed';
+        return { signedIn: false };
+      }
+    },
+
+    // Email magic link. No password to remember; the link signs the
+    // user in on this device. The redirect is pinned to the live app
+    // (see APP_URL) so the link never lands on localhost.
+    sendMagicLink: async function (email) {
+      var addr = String(email || '').trim();
+      if (!isValidEmail(addr)) return { ok: false, error: 'invalid_email' };
+      if (!this.configured) return { ok: false, error: 'not_configured' };
+      if (!this.authClient) return { ok: false, error: 'library_missing' };
+      try {
+        var res = await this.authClient.auth.signInWithOtp({
+          email: addr,
+          options: { emailRedirectTo: APP_URL },
+        });
+        if (res.error) return { ok: false, error: 'send_failed' };
+        return { ok: true };
+      } catch (e) {
+        return { ok: false, error: 'unreachable' };
+      }
+    },
+
+    // Is the Google provider switched on for this project? Probes the
+    // authorize endpoint with a real PKCE challenge (no sign-in is
+    // started, nothing is sent anywhere). GoTrue redirects to
+    // accounts.google.com when the provider is on (fetch reports an
+    // opaqueredirect); when it is off it answers 400. Anything else
+    // is inconclusive — the button stays hidden rather than dead-end.
+    probeGoogle: async function () {
+      if (!this.configured) return false;
+      try {
+        var verifier = pkceVerifier();
+        var digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier));
+        var challenge = base64url(new Uint8Array(digest));
+        var ctrl = new AbortController();
+        var timer = setTimeout(function () { ctrl.abort(); }, 6000);
+        var r;
+        try {
+          r = await fetch(this.url + '/auth/v1/authorize?provider=google'
+            + '&redirect_to=' + encodeURIComponent(APP_URL)
+            + '&code_challenge=' + encodeURIComponent(challenge)
+            + '&code_challenge_method=S256',
+            { headers: { apikey: this.key }, redirect: 'manual', signal: ctrl.signal });
+        } finally { clearTimeout(timer); }
+        if (r.type === 'opaqueredirect') { this.googleAvailable = true; return true; }
+        if (r.status === 400) { this.googleAvailable = false; return false; }
+        this.googleAvailable = null;
+        return false;
+      } catch (e) {
+        this.googleAvailable = null;
+        return false;
+      }
+    },
+
+    signInWithGoogle: async function () {
+      if (!this.configured) return { ok: false, error: 'not_configured' };
+      if (!this.authClient) return { ok: false, error: 'library_missing' };
+      try {
+        var res = await this.authClient.auth.signInWithOAuth({
+          provider: 'google',
+          options: { redirectTo: APP_URL },
+        });
+        if (res.error) return { ok: false, error: 'oauth_failed' };
+        return { ok: true }; // browser is redirecting to Google
+      } catch (e) {
+        return { ok: false, error: 'unreachable' };
+      }
+    },
+
+    signOut: async function () {
+      if (this.authClient) {
+        try { await this.authClient.auth.signOut(); } catch (e) {}
+      }
+      this.setUser(null, '');
+      return { ok: true };
+    },
+
+    // First sign-in on this browser: stamp this account onto the
+    // browser's unsigned cloud rows and clear their device_id, so
+    // they become account-only (the "adopt" RLS policy allows exactly
+    // this update). Local ads are unaffected; the next cloud list
+    // shows them under the account.
+    adoptDeviceRows: async function () {
+      if (!this.configured || !this.user) return { ok: false, error: 'not_signed_in' };
+      try {
+        var r = await fetch(this.rest('/admaker_ads?device_id=eq.'
+          + encodeURIComponent(this.deviceId) + '&user_id=is.null'), {
+          method: 'PATCH',
+          headers: this.headers({ 'Content-Type': 'application/json', Prefer: 'return=representation' }),
+          body: JSON.stringify({ user_id: this.user.id, device_id: null }),
+        });
+        if (!r.ok) return { ok: false, error: 'adopt_' + r.status };
+        var rows = await r.json();
+        return { ok: true, adopted: Array.isArray(rows) ? rows.length : 0 };
+      } catch (e) {
+        return { ok: false, error: 'unreachable' };
+      }
+    },
+
+    /* One list call: the app merges these rows into My ads.
+       Signed in: the account's rows (any device). Not signed in:
+       this browser's device rows only. RLS enforces both either way;
+       the filter just asks for the right set. */
     listAds: async function () {
       if (!this.configured) return { ok: false, error: 'not_configured' };
       try {
-        var r = await fetch(
-          this.rest('/admaker_ads?select=id,design,image_path,created_at,updated_at&device_id=eq.'
-            + encodeURIComponent(this.deviceId) + '&order=created_at.desc'),
-          { headers: this.headers() });
+        var query = this.user
+          ? '/admaker_ads?select=id,design,image_path,user_id,created_at,updated_at&user_id=eq.'
+            + encodeURIComponent(this.user.id) + '&order=created_at.desc'
+          : '/admaker_ads?select=id,design,image_path,created_at,updated_at&device_id=eq.'
+            + encodeURIComponent(this.deviceId) + '&order=created_at.desc';
+        var r = await fetch(this.rest(query), { headers: this.headers() });
         if (!r.ok) {
           var body = {};
           try { body = await r.json(); } catch (e) {}
@@ -187,7 +391,12 @@
         var imagePath = ad.cloudImagePath || null;
         if (dataUrl) {
           var ext = extFromDataUrl(dataUrl);
-          imagePath = storagePath(this.deviceId, ad.id, ext);
+          // Account ads live under <user-id>/, unsigned ones under
+          // <device-id>/ — the bucket policies allow either prefix.
+          // Re-saving an adopted ad re-uploads its image under the
+          // account prefix; the old device-path file is left behind
+          // (harmless, private) and the row points at the new one.
+          imagePath = storagePath(ownerPrefix(this.user, this.deviceId), ad.id, ext);
           var blob = await (await fetch(dataUrl)).blob();
           var up = await fetch(
             this.url + '/storage/v1/object/admaker-images/' + imagePath,
@@ -200,23 +409,34 @@
         }
         var row = {
           device_id: this.deviceId,
+          user_id: this.user ? this.user.id : null,
           design: ad.design,
           image_path: imagePath,
           updated_at: new Date().toISOString(),
         };
-        var res;
-        if (ad.cloudId) {
-          res = await fetch(this.rest('/admaker_ads?id=eq.' + encodeURIComponent(ad.cloudId)), {
-            method: 'PATCH',
-            headers: this.headers({ 'Content-Type': 'application/json', Prefer: 'return=representation' }),
-            body: JSON.stringify(row),
-          });
-        } else {
-          res = await fetch(this.rest('/admaker_ads'), {
+        var self = this;
+        var writeRow = function () {
+          if (ad.cloudId) {
+            return fetch(self.rest('/admaker_ads?id=eq.' + encodeURIComponent(ad.cloudId)), {
+              method: 'PATCH',
+              headers: self.headers({ 'Content-Type': 'application/json', Prefer: 'return=representation' }),
+              body: JSON.stringify(row),
+            });
+          }
+          return fetch(self.rest('/admaker_ads'), {
             method: 'POST',
-            headers: this.headers({ 'Content-Type': 'application/json', Prefer: 'return=representation' }),
+            headers: self.headers({ 'Content-Type': 'application/json', Prefer: 'return=representation' }),
             body: JSON.stringify(row),
           });
+        };
+        var res = await writeRow();
+        if (!res.ok && (res.status === 401 || res.status === 403) && this.user) {
+          // The row may still be device-owned because the adopt-on-
+          // sign-in failed (network) — adopt now and retry once.
+          // Without this, editing a pre-sign-in ad would silently
+          // lose its cloud backup.
+          await this.adoptDeviceRows();
+          res = await writeRow();
         }
         if (!res.ok) return { ok: false, error: 'save_' + res.status };
         var saved = await res.json();

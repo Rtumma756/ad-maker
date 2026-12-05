@@ -42,6 +42,21 @@
         <button id="btn-reset-demo" class="ghost-btn small" type="button">Reset demo</button>
       </div>
       <p id="cloud-status" class="muted small">Saved on this device only.</p>
+      <div id="account-box" class="account-box">
+        <div id="account-signed-out">
+          <p class="muted small">Sign in to keep your ads in your account — synced on any device.</p>
+          <div class="ai-row">
+            <input id="auth-email" class="auth-input" type="email" inputmode="email" autocomplete="email" placeholder="you@example.com" aria-label="Email for sign-in link">
+            <button id="btn-magic-link" class="primary-btn small" type="button">Email me a sign-in link</button>
+          </div>
+          <button id="btn-google" class="ghost-btn small" type="button" hidden>Sign in with Google</button>
+          <p id="auth-note" class="muted small" aria-live="polite"></p>
+        </div>
+        <div id="account-signed-in" hidden>
+          <p class="muted small">Signed in as <span id="account-email"></span> — your ads sync to your account.</p>
+          <button id="btn-sign-out" class="ghost-btn small" type="button">Sign out</button>
+        </div>
+      </div>
       <div class="sync-row">
         <button id="btn-sync-show" class="ghost-btn small" type="button">Sync to another device</button>
         <button id="btn-sync-enter" class="ghost-btn small" type="button">Enter sync code</button>
@@ -272,6 +287,11 @@
 </div>
 
 <script src="lib.js"></script>
+<!-- Official Supabase JS client (CDN) — only used for sign-in (magic
+  link / Google). The 223KB bundle is too big to ship in the deploy,
+  and the app works fully without it: if it fails to load, sign-in
+  shows as unavailable and everything else is unchanged. -->
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js"></script>
 <script src="cloud.js"></script>
 <script src="app.js"></script>
 </body>

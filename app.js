@@ -1317,12 +1317,94 @@
     if (!C || !C.configured) { el.textContent = 'Saved on this device only.'; return; }
     if (C.status === 'setup') { el.textContent = 'Cloud backup: not set up yet — run the SQL in supabase/admaker-schema.sql.'; return; }
     if (C.status === 'error') { el.textContent = 'Cloud backup: unreachable right now — your ads are still saved on this device.'; return; }
-    el.textContent = 'Cloud backup: on — your saved ads are stored in your cloud repo.';
+    if (C.user && C.user.email) { el.textContent = 'Cloud backup: on — signed in as ' + C.user.email + ', your ads sync to your account on any device.'; return; }
+    el.textContent = 'Cloud backup: on — your saved ads are stored in your cloud repo. Sign in below to tie them to your account.';
+  }
+  // Account area (My ads): signed-out shows the email magic-link form
+  // + Google button when the provider is on; signed-in shows the email
+  // + Sign out. The Google button is only ever shown after a live
+  // probe says the provider answers — never a dead-end button.
+  function renderAccount() {
+    var C = window.AdCloud;
+    var out = $('#account-signed-out');
+    var inn = $('#account-signed-in');
+    if (!out || !inn) return;
+    var signedIn = !!(C && C.configured && C.user);
+    out.hidden = signedIn;
+    inn.hidden = !signedIn;
+    if (signedIn) $('#account-email').textContent = C.user.email || '';
+  }
+  async function bindAccountUi() {
+    var C = window.AdCloud;
+    if (!C) return;
+    var emailInput = $('#auth-email');
+    var magicBtn = $('#btn-magic-link');
+    var googleBtn = $('#btn-google');
+    var note = $('#auth-note');
+    var signOutBtn = $('#btn-sign-out');
+    renderAccount();
+    // Handlers attach regardless of cloud state — sendMagicLink itself
+    // validates the email first, then reports not-configured, so the
+    // buttons always answer in plain words instead of doing nothing.
+    if (magicBtn) magicBtn.addEventListener('click', async function () {
+      var res = await C.sendMagicLink(emailInput ? emailInput.value : '');
+      if (!note) return;
+      note.textContent = res.ok
+        ? 'Check your email — a sign-in link is on its way to ' + (emailInput ? emailInput.value.trim() : '') + '. Tap it to sign in here.'
+        : res.error === 'invalid_email' ? 'Enter a valid email address first.'
+        : res.error === 'not_configured' ? 'Sign-in needs the cloud set up first — run the SQL in supabase/admaker-schema.sql.'
+        : res.error === 'library_missing' ? 'Sign-in couldn’t load — check your connection and reload.'
+        : 'Couldn’t send that link — try again in a moment.';
+    });
+    if (googleBtn) googleBtn.addEventListener('click', async function () {
+      if (note) note.textContent = 'Opening Google sign-in…';
+      var res = await C.signInWithGoogle();
+      if (!res.ok && note) note.textContent = 'Google sign-in didn’t open — try the email link instead.';
+    });
+    if (signOutBtn) signOutBtn.addEventListener('click', async function () {
+      await C.signOut();
+      renderAccount();
+      setCloudStatus();
+      if (note) note.textContent = 'Signed out — your ads stay on this device.';
+    });
+    if (!C.configured) {
+      if (note) note.textContent = 'Sign-in needs the cloud set up first — run the SQL in supabase/admaker-schema.sql.';
+      return;
+    }
+    if (!C.authReady) {
+      if (note) note.textContent = C.authError === 'library_missing'
+        ? 'Sign-in couldn’t load — check your connection and reload. Your ads still save on this device.'
+        : 'Sign-in isn’t available right now — your ads still save on this device.';
+      return;
+    }
+    // Google: probe live, show the button only if the provider answers.
+    C.probeGoogle().then(function (ok) {
+      if (googleBtn) googleBtn.hidden = !ok;
+      if (!ok && note && C.googleAvailable === false) {
+        note.textContent = 'Google sign-in isn’t set up for this project yet — use the email link.';
+      }
+    });
   }
   async function initCloud() {
     var C = window.AdCloud;
     if (!C) { setCloudStatus(); return; }
     var init = await C.init();
+    // Auth first: the session token decides which cloud rows listAds
+    // returns, so restore it before the first sync.
+    await C.initAuth();
+    // Sign-in adopts this browser's unsigned cloud rows, then reloads.
+    C.onSignIn = async function () {
+      await C.adoptDeviceRows();
+      await syncFromCloud();
+      renderAccount();
+      setCloudStatus();
+    };
+    C.onSignOut = async function () {
+      renderAccount();
+      setCloudStatus();
+      await syncFromCloud();
+    };
+    await bindAccountUi();
     setCloudStatus();
     if (!init.configured) return;
     await syncFromCloud();

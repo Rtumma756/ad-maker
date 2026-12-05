@@ -276,22 +276,55 @@ browser by `GET /api/config`).
     sync code" and adopts the first browser's device id, then loads
     the same ads. Ads made on the second browser before syncing stay
     on that browser only.
-50. **Device-id scoping, honestly not auth:** RLS compares the
-    `x-device-id` header with each row's `device_id` (and the first
-    path segment for bucket objects), so browsers stay separate and
-    private. The device id is a random unguessable UUID, but anyone
-    who learns one could read that browser's ads — true per-user
-    privacy needs Supabase Auth (Google/email sign-in), which is the
-    documented next step, not built in this round.
+50. **Device-id scoping, honestly not auth — SUPERSEDED by account
+    sign-in (items 53–58):** the device-id track still exists for
+    browsers that never sign in, but signing in moves a browser's ads
+    onto its account (user_id, RLS on auth.uid()), where only that
+    user can read/write them on any device.
 51. **Reset demo never touches the cloud:** it clears local storage +
     IndexedDB only; the cloud repo and the device id survive a reset.
+    Signing in is also untouched — a reset never signs the user out.
 52. **No billing, no paid tier:** Supabase free tier only. The only
     spend in the app remains FLUX images at $0.0075 each from the
     OpenRouter credit.
+53. **Account sign-in (Supabase Auth):** My ads has an account box —
+    email field + "Email me a sign-in link" (magic link, no password)
+    and a Google button that appears ONLY after a live probe proves
+    the Google provider answers (PKCE authorize probe; a 302 to Google
+    means on, a 400 means off). The magic-link redirect is pinned to
+    the live app, like the Accounting app (the project's Site URL was
+    never set — an unpinned link lands on localhost). No address is
+    ever hardcoded; the user signs in with their own email.
+54. **Account rows are truly private:** `admaker_ads.user_id`
+    references auth.users; RLS has separate account policies
+    (auth.uid() = user_id) and device policies (user_id IS NULL and
+    device_id = header). Bucket objects live under <user-id>/ for
+    account ads, <device-id>/ for unsigned ones, and the storage
+    policies allow either prefix. The session token — not the
+    publishable key — goes in the Authorization header when signed in.
+55. **Signing in adopts this browser's unsigned ads:** on SIGNED_IN
+    the app stamps its user_id onto its device rows and clears their
+    device_id (the "adopt" RLS policy allows exactly that update), so
+    they become account-only. Local ads saved before sign-in migrate
+    the same way. Sync codes still link two UNSIGNED browsers; an
+    account's ads travel via sign-in, not via a code.
+56. **Session persists across reloads:** the Supabase client keeps
+    the session in localStorage and refreshes its token; My ads loads
+    the account's rows on any device once signed in. Sign out shows
+    the signed-out form again; ads already on the device stay there.
+57. **Auth degrades like everything else:** if the Supabase client
+    (CDN) fails to load, or the cloud is unconfigured/unreachable,
+    the account box says so in plain words and the app works on
+    browser storage — no throw, no dead button, no fake send.
+58. **One SQL file, still:** `supabase/admaker-schema.sql` holds
+    tables + bucket + RLS + grants for BOTH the device track and the
+    account track (user_id column, account/device/adopt policies,
+    auth-aware bucket policies). The user runs it once; nothing is
+    auto-applied.
 
 ## Regression gate
 
-- `node tests/regression.mjs` — 203 pure-logic checks (formats, templates,
+- `node tests/regression.mjs` — 208 pure-logic checks (formats, templates,
   prompt/aspect/voice-script helpers, validation, clock, keyframes,
   fitLines/wrapLines, voiceScriptKey, swipeDirection, isDragEndClick,
   per-template voice-script derivation — the placeholder's source — plus
@@ -302,8 +335,11 @@ browser by `GET /api/config`).
   layouts, new draft defaults; plus the fix round: prompt/style/preset
   as draft fields, history serialize/restore, motion-speed keyframe
   stretching; plus the Dec 5 cloud round: sync-code shape/uniqueness,
-  storage paths, seed-id detection, data-URL ext/mime parsing).
-- `node tests/e2e.spec.mjs` — 160 headless-Chromium checks at 390px (full
+  storage paths, seed-id detection, data-URL ext/mime parsing; plus the
+  Dec 5 account round: magic-link email validation, account-vs-device
+  storage owner prefix, PKCE verifier shape, base64url, auth-URL
+  cleaning).
+- `node tests/e2e.spec.mjs` — 164 headless-Chromium checks at 390px (full
   user flows incl. video export with audio, PNG sizes, AI fallbacks, swipe
   mouse + touch, subtext differentials, voice-script carry-over, 1280px
   outside-column drags, export-status clearing, voiceover-placeholder
@@ -323,7 +359,10 @@ browser by `GET /api/config`).
   shows Poster + Event selected on step 1, Square + Sale cleared, no
   reload; plus the Dec 5 cloud round: with /api 404ing, the cloud
   status reads local-only, the sync buttons render, the cloud client
-  stays unconfigured, and a save never claims a cloud backup.
+  stays unconfigured, and a save never claims a cloud backup; plus the
+  Dec 5 account round: the account box renders signed-out, the Google
+  button stays hidden without a live probe, and the magic-link button
+  answers bad email / unconfigured setup in plain words.
 - `node tests/smoke-live.mjs` — live production checks (homepage + assets
   200, API routes answer 405 on GET and 400 validation errors on empty
   bodies — no real model calls burned).
