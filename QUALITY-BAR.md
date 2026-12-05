@@ -370,7 +370,7 @@ browser by `GET /api/config`).
   production (needs `node tests/proxy-relay.mjs` running first for egress);
   checks incl. reload restore live, motion-speed note live, and sticky
   measured by real scrolling on steps 2 and 3 at 1280px.
-- Deploy note: `scripts/deploy-vercel.mjs` uploads files over 32KB with
+- Deploy note: `scripts/deploy-vercel.mjs` uploads files over 8KB with
   `upload_file` (by sha) instead of inlining them — the whole app is
   ~134KB and a single inlined `--arguments-json` trips the 128KB argv
   cap (`spawn E2BIG`, hit Dec 4). Files over 90KB are refused with a
