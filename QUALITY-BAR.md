@@ -33,8 +33,11 @@ untested live flow is unfinished work.
 
 ## Models (free tiers only)
 
-- **Gemini gemini-2.5-flash-image** — prompt-to-image visuals, aspect-matched
-  to the format. Free tier. No text in generated images (canvas overlays it).
+- **OpenRouter black-forest-labs/flux-3-1-image, quality low** — prompt-to-image
+  visuals, resolution 1K + aspect_ratio matched to the format. Billed
+  $0.0075/image (switched Dec 5: Gemini gemini-2.5-flash-image never produced
+  a real image — 429 since Dec 4, still 429 after the daily reset — retired,
+  no Gemini fallback). No text in generated images (canvas overlays it).
 - **Groq openai/gpt-oss-120b** — headline/tagline/CTA suggestions. Free tier.
 - **Groq Orpheus canopylabs/orpheus-v1-english, voice `autumn`** — AI
   voiceover, English only, 200-char cap per take. Free tier.
