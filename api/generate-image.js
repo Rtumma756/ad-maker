@@ -11,15 +11,11 @@
 const { guard, readJson, sendError } = require('./_lib');
 
 const MODEL = 'black-forest-labs/flux-3-1-image';
-const SIZE = {
-  '1:1': '1024x1024',
-  '9:16': '1024x1792',
-  '16:9': '1792x1024',
-  '4:5': '1024x1280',
-  '3:4': '768x1024',
-  '4:3': '1024x768',
-};
-const ASPECTS = new Set(Object.keys(SIZE));
+// FLUX 3 Image takes a resolution tier (1K, 1.5K, 2K, 2.5K, 3.5K, 4K)
+// plus aspect_ratio — NOT pixel dimensions ("1024x1024" is rejected 400).
+// Quality "low" at 1K bills $0.0075/image.
+const RESOLUTION = '1K';
+const ASPECTS = new Set(['1:1', '9:16', '16:9', '4:5', '3:4', '4:3']);
 // Keep in sync with lib.js IMAGE_STYLES — the client mirrors these lines
 // so the user sees the same prompt the server sends. Tuned Dec 4: richer
 // style descriptors (lighting, composition, palette, depth, texture, mood).
@@ -59,7 +55,7 @@ module.exports = async (req, res) => {
         'HTTP-Referer': 'https://ad-maker-rtumma756.vercel.app',
         'X-Title': 'Make my ad',
       },
-      body: JSON.stringify({ model: MODEL, prompt: fullPrompt, n: 1, quality: 'low', size: SIZE[aspect] }),
+      body: JSON.stringify({ model: MODEL, prompt: fullPrompt, n: 1, quality: 'low', resolution: RESOLUTION, aspect_ratio: aspect }),
     });
   } catch {
     return sendError(res, 502, 'upstream_unreachable');
