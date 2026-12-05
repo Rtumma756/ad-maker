@@ -1,19 +1,29 @@
 /* POST /api/generate-image — prompt-to-ad visual.
-   Free tier only: Gemini gemini-2.5-flash-image (image generation).
-   Body: { prompt, style, aspect } — aspect "1:1" | "9:16" | "16:9" | "4:5".
+   Engine: OpenRouter black-forest-labs/flux-3-1-image, quality "low"
+   ($0.0075/image billed). The previous Gemini gemini-2.5-flash-image path
+   never produced a real image — 429 since Dec 4, still 429 after the daily
+   reset — and is retired; there is no Gemini fallback.
+   Body: { prompt, style, aspect } — aspect "1:1" | "9:16" | "16:9" | "4:5" | "3:4" | "4:3".
    Returns { image: "data:image/png;base64,..." }.
    No key -> 503 not_configured. Upstream 429 -> 429 rate_limited. Other -> 502.
    The generated visual never contains ad text — the canvas overlays the
    headline/sub/CTA, so the model is told to keep the image text-free. */
 const { guard, readJson, sendError } = require('./_lib');
 
-const MODEL = 'gemini-2.5-flash-image';
-const ASPECTS = new Set(['1:1', '9:16', '16:9', '4:5', '3:4', '4:3']);
+const MODEL = 'black-forest-labs/flux-3-1-image';
+const SIZE = {
+  '1:1': '1024x1024',
+  '9:16': '1024x1792',
+  '16:9': '1792x1024',
+  '4:5': '1024x1280',
+  '3:4': '768x1024',
+  '4:3': '1024x768',
+};
+const ASPECTS = new Set(Object.keys(SIZE));
 // Keep in sync with lib.js IMAGE_STYLES — the client mirrors these lines
 // so the user sees the same prompt the server sends. Tuned Dec 4: richer
 // style descriptors (lighting, composition, palette, depth, texture, mood).
-// The Gemini image endpoint has no separate negative-prompt field, so
-// negatives are folded into positive phrasing in the full prompt below.
+// Negatives are folded into positive phrasing in the full prompt below.
 const STYLE_LINES = {
   photo: 'Photorealistic advertising photograph, shot on a 50mm lens, soft directional daylight, shallow depth of field, true-to-life colour, crisp detail, clean professional composition with one clear subject.',
   illustration: 'Flat modern vector illustration, clean geometric shapes, generous negative space, harmonious limited colour palette, subtle grain texture, polished editorial advertising style.',
@@ -26,7 +36,7 @@ const STYLE_LINES = {
 module.exports = async (req, res) => {
   if (req.method !== 'POST') return sendError(res, 405, 'method_not_allowed');
   if (!guard(req, res)) return;
-  const apiKey = process.env.GEMINI_API_KEY;
+  const apiKey = process.env.OPENROUTER_API_KEY;
   if (!apiKey) return sendError(res, 503, 'not_configured');
 
   let body;
@@ -41,20 +51,16 @@ module.exports = async (req, res) => {
 
   let upstream;
   try {
-    upstream = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent`,
-      {
-        method: 'POST',
-        headers: { 'x-goog-api-key': apiKey, 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          contents: [{ parts: [{ text: fullPrompt }] }],
-          generationConfig: {
-            responseModalities: ['TEXT', 'IMAGE'],
-            imageConfig: { aspectRatio: aspect },
-          },
-        }),
+    upstream = await fetch('https://openrouter.ai/api/v1/images', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        'Content-Type': 'application/json',
+        'HTTP-Referer': 'https://ad-maker-rtumma756.vercel.app',
+        'X-Title': 'Make my ad',
       },
-    );
+      body: JSON.stringify({ model: MODEL, prompt: fullPrompt, n: 1, quality: 'low', size: SIZE[aspect] }),
+    });
   } catch {
     return sendError(res, 502, 'upstream_unreachable');
   }
@@ -65,8 +71,24 @@ module.exports = async (req, res) => {
   }
   let data;
   try { data = await upstream.json(); } catch { return sendError(res, 502, 'upstream_error'); }
-  const parts = data?.candidates?.[0]?.content?.parts || [];
-  const img = parts.find((p) => p.inlineData && p.inlineData.mimeType && p.inlineData.mimeType.startsWith('image/'));
-  if (!img) return sendError(res, 502, 'upstream_error', 'no_image_returned');
-  res.status(200).json({ image: `data:${img.inlineData.mimeType};base64,${img.inlineData.data}` });
+  const cost = data?.usage?.cost;
+  if (typeof cost === 'number') console.log(`[generate-image] billed cost $${cost}`);
+  const item = (data?.data || [])[0] || {};
+  if (item.b64_json) {
+    return res.status(200).json({ image: `data:image/png;base64,${item.b64_json}` });
+  }
+  if (item.url) {
+    // Fetch the hosted image server-side and return it as base64 so the
+    // client contract stays { image: "data:...;base64,..." }.
+    try {
+      const imgRes = await fetch(item.url);
+      if (!imgRes.ok) return sendError(res, 502, 'upstream_error', 'image_fetch_failed');
+      const buf = Buffer.from(await imgRes.arrayBuffer());
+      const mime = imgRes.headers.get('content-type') || 'image/png';
+      return res.status(200).json({ image: `data:${mime};base64,${buf.toString('base64')}` });
+    } catch {
+      return sendError(res, 502, 'upstream_error', 'image_fetch_failed');
+    }
+  }
+  return sendError(res, 502, 'upstream_error', 'no_image_returned');
 };
